@@ -1,40 +1,64 @@
 import unittest
-from ai_review import AGENT_ROLES, run_review, snapshot_fingerprint, validate_snapshot
+from ai_review import AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint, validate_snapshot
+
+
+DECISION = "2026-11-28T12:00:00Z"
+NOW = "2026-11-28T13:00:00Z"
 
 
 def sample_snapshot():
     return {
         "instrument": "EURUSD",
         "timeframe": "M15",
-        "decision_timestamp": "2026-11-28T12:00:00Z",
+        "decision_timestamp": DECISION,
         "market_data_timestamp": "2026-11-28T11:45:00Z",
-        "candidate": {"side": "BUY", "score": 78, "entry": 1.1, "stop": 1.09, "target": 1.12},
-        "risk_context": {"gate_pass": True, "daily_pnl": 0.0},
-        "news_context": {"status": "VERIFIED", "events": []},
+        "candidate": {"side": "BUY", "score": 78, "entry": 1.1, "stop": 1.09,
+                      "target": 1.12, "timestamp": "2026-11-28T11:45:00Z"},
+        "risk_context": {
+            "gate_pass": True, "equity": 100.0, "risk_pct": 3.0,
+            "daily_realized_pnl": 0.0, "spread_pass": True,
+            "margin_pass": True, "minimum_lot_feasible": True,
+        },
+        "news_context": {"status": "VERIFIED", "source_timestamp": "2026-11-28T11:50:00Z",
+                         "events": []},
     }
 
 
 def agent_for(role, assessment="neutral"):
     def fake(snapshot, sid):
         return {
-            "agent": role, "snapshot_id": sid, "assessment": assessment,
-            "evidence": [], "risks": [], "invalidation": "candidate invalidated",
-            "missing_data": [], "confidence": "uncalibrated",
-            "recommendation": "advisory only", "recommendation_conditions": [],
+            "agent": role, "snapshot_id": sid, "timestamp": DECISION,
+            "assessment": assessment, "evidence": [], "risks": [],
+            "invalidation": "candidate invalidated", "missing_data": [],
+            "confidence": "uncalibrated", "recommendation": "advisory only",
+            "recommendation_conditions": [],
         }
     return fake
 
 
+def agents_all(assessment="neutral"):
+    return {role: agent_for(role, assessment) for role in AGENT_ROLES}
+
+
 class MultiAgentReviewTests(unittest.TestCase):
-    def test_snapshot_fingerprint_stable(self):
+    def test_snapshot_fingerprint_stable_and_id_excluded(self):
         s = sample_snapshot()
+        self.assertEqual(snapshot_fingerprint(s), snapshot_fingerprint(dict(s)))
+        s["snapshot_id"] = "not part of payload"
         self.assertEqual(snapshot_fingerprint(s), snapshot_fingerprint(dict(s)))
 
     def test_future_market_data_rejected(self):
         s = sample_snapshot()
         s["market_data_timestamp"] = "2026-11-28T12:01:00Z"
         self.assertIn("market data timestamp is after decision timestamp",
-                      validate_snapshot(s, now="2026-11-28T12:05:00Z"))
+                      validate_snapshot(s, now=NOW))
+
+    def test_stale_market_data_abstains(self):
+        s = sample_snapshot()
+        s["market_data_timestamp"] = "2026-11-28T10:00:00Z"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("market data is stale at decision timestamp", result.validation_errors)
 
     def test_future_decision_time_rejected(self):
         s = sample_snapshot()
@@ -44,59 +68,145 @@ class MultiAgentReviewTests(unittest.TestCase):
     def test_missing_snapshot_field_abstains(self):
         s = sample_snapshot()
         del s["news_context"]
-        result = run_review(s, {}, hard_gates_pass=True, now="2026-11-28T13:00:00Z")
+        result = run_review(s, {}, hard_gates_pass=True, now=NOW)
         self.assertEqual(result.status, "ABSTAIN")
         self.assertEqual(result.verdict, "WAIT")
+        self.assertIn("desk_lead", result.module_outputs)
+
+    def test_unknown_news_abstains(self):
+        s = sample_snapshot()
+        s["news_context"] = {"status": "UNKNOWN", "events": []}
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertEqual(result.verdict, "WAIT")
+        self.assertTrue(result.dissent)
+
+    def test_stale_news_abstains(self):
+        s = sample_snapshot()
+        s["news_context"]["source_timestamp"] = "2026-11-28T08:00:00Z"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("news/event data is stale", result.validation_errors)
+
+    def test_future_candidate_timestamp_rejected(self):
+        s = sample_snapshot()
+        s["candidate"]["timestamp"] = "2026-11-28T12:05:00Z"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("candidate timestamp is after decision timestamp", result.validation_errors)
+
+    def test_snapshot_id_mismatch_abstains(self):
+        s = sample_snapshot()
+        s["snapshot_id"] = "bad-fingerprint"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("snapshot fingerprint mismatch", result.validation_errors)
 
     def test_agent_output_snapshot_mismatch_abstains(self):
-        agents = {r: agent_for(r) for r in AGENT_ROLES}
-        original = agents["strategy"]
+        s = sample_snapshot()
+        a = agents_all()
+        original = a["strategy"]
         def bad(snapshot, sid):
             out = dict(original(snapshot, sid))
             out["snapshot_id"] = "wrong"
             return out
-        agents["strategy"] = bad
-        result = run_review(sample_snapshot(), agents, True, now="2026-11-28T13:00:00Z")
+        a["strategy"] = bad
+        result = run_review(s, a, True, now=NOW)
         self.assertEqual(result.status, "ABSTAIN")
         self.assertIn("strategy: snapshot ID mismatch", result.validation_errors)
 
+    def test_agent_output_future_timestamp_abstains(self):
+        s = sample_snapshot()
+        a = agents_all()
+        a["strategy"] = lambda snapshot, sid: {
+            **agent_for("strategy")(snapshot, sid), "timestamp": "2026-11-28T12:01:00Z"}
+        result = run_review(s, a, True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("strategy: agent output timestamp is after decision timestamp",
+                      result.validation_errors)
+
+    def test_frozen_snapshot_rejects_agent_mutation(self):
+        s = sample_snapshot()
+        a = agents_all()
+        def mutator(snapshot, sid):
+            snapshot["candidate"]["side"] = "SELL"
+            return agent_for("strategy")(snapshot, sid)
+        a["strategy"] = mutator
+        result = run_review(s, a, True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertTrue(any("strategy: agent failed (TypeError)" in e for e in result.validation_errors))
+
     def test_hard_risk_gate_failure_forces_wait(self):
-        agents = {r: agent_for(r, "bullish") for r in AGENT_ROLES}
-        result = run_review(sample_snapshot(), agents, False, now="2026-11-28T13:00:00Z")
+        s = sample_snapshot()
+        s["risk_context"]["daily_realized_pnl"] = -6.0
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
         self.assertEqual(result.verdict, "WAIT")
         self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("daily realized loss halt reached (6.00)", result.validation_errors)
+
+    def test_risk_percentage_above_cap_blocks(self):
+        s = sample_snapshot()
+        s["risk_context"]["risk_pct"] = 3.1
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("planned risk exceeds 3.0% maximum", result.validation_errors)
+
+    def test_rr_below_two_blocks(self):
+        s = sample_snapshot()
+        s["candidate"]["target"] = 1.115
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("risk/reward below 2.0R baseline", result.validation_errors)
+
+    def test_min_lot_unknown_or_false_blocks(self):
+        s = sample_snapshot()
+        s["risk_context"]["minimum_lot_feasible"] = False
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("minimum_lot_feasible hard gate failed or unknown", result.validation_errors)
 
     def test_agent_exception_abstains(self):
-        agents = {r: agent_for(r) for r in AGENT_ROLES}
-        def fail(snapshot, sid):
-            raise TimeoutError("offline mock timeout")
-        agents["news"] = fail
-        result = run_review(sample_snapshot(), agents, True, now="2026-11-28T13:00:00Z")
+        a = agents_all()
+        a["news"] = lambda snapshot, sid: (_ for _ in ()).throw(TimeoutError("offline mock timeout"))
+        result = run_review(sample_snapshot(), a, True, now=NOW)
         self.assertEqual(result.status, "ABSTAIN")
         self.assertTrue(any("news: agent failed" in e for e in result.validation_errors))
 
-    def test_conflicting_views_preserve_dissent_and_wait(self):
-        agents = {r: agent_for(r, "neutral") for r in AGENT_ROLES}
-        agents["strategy"] = agent_for("strategy", "bullish")
-        agents["skeptic"] = agent_for("skeptic", "bearish")
-        result = run_review(sample_snapshot(), agents, True, now="2026-11-28T13:00:00Z")
+    def test_strategy_skeptic_conflict_preserves_dissent(self):
+        a = agents_all()
+        a["strategy"] = agent_for("strategy", "bullish")
+        a["bull_case"] = agent_for("bull_case", "bullish")
+        a["skeptic"] = agent_for("skeptic", "bearish")
+        result = run_review(sample_snapshot(), a, True, now=NOW)
         self.assertEqual(result.status, "COMPLETE")
         self.assertEqual(result.verdict, "WAIT")
-        self.assertTrue(result.dissent)
+        self.assertIn("strategy and skeptic conflict", result.dissent)
 
-    def test_unknown_news_blocks_candidate_verdict(self):
-        s = sample_snapshot()
-        s["news_context"] = {"status": "UNKNOWN", "events": []}
-        agents = {r: agent_for(r, "bullish") for r in AGENT_ROLES}
-        result = run_review(s, agents, True, now="2026-11-28T13:00:00Z")
+    def test_bull_case_must_support_candidate(self):
+        a = agents_all()
+        a["strategy"] = agent_for("strategy", "bullish")
+        a["bull_case"] = agent_for("bull_case", "neutral")
+        result = run_review(sample_snapshot(), a, True, now=NOW)
         self.assertEqual(result.verdict, "WAIT")
-        self.assertTrue(result.dissent)
+        self.assertTrue(any("Bull Case did not substantiate" in d for d in result.dissent))
 
-    def test_consensus_labels_are_candidate_only(self):
-        agents = {r: agent_for(r, "bullish") for r in AGENT_ROLES}
-        result = run_review(sample_snapshot(), agents, True, now="2026-11-28T13:00:00Z")
+    def test_desk_lead_and_audit_log_are_structured(self):
+        a = agents_all("bullish")
+        result = run_review(sample_snapshot(), a, True, now=NOW)
         self.assertEqual(result.verdict, "BUY_CANDIDATE")
+        self.assertEqual(set(result.module_outputs), set(DESK_MODULES))
+        self.assertEqual(result.module_outputs["risk"]["recommendation"], "PASS")
+        self.assertEqual(result.module_outputs["desk_lead"]["recommendation"], "BUY_CANDIDATE")
+        self.assertEqual(result.audit_log[0]["snapshot_id"], result.snapshot_id)
+        self.assertEqual(result.audit_log[0]["verdict"], "BUY_CANDIDATE")
         self.assertEqual(len(result.agent_outputs), len(AGENT_ROLES))
+
+    def test_external_hard_gate_blocks_even_if_agents_agree(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), False, now=NOW)
+        self.assertEqual(result.verdict, "WAIT")
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("external deterministic risk gates failed", result.validation_errors)
 
 
 if __name__ == "__main__":
