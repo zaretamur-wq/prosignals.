@@ -249,11 +249,14 @@ def _risk_gate(snapshot: Mapping[str, Any], external_pass: bool) -> tuple[dict[s
     elif daily_pnl <= -DAILY_LOSS_LIMIT:
         reasons.append(f"daily realized loss halt reached ({DAILY_LOSS_LIMIT:.2f})")
     risk_amount = risk.get("risk_amount")
+    if risk_amount is not None:
+        if not _is_number(risk_amount) or risk_amount <= 0:
+            reasons.append("risk amount unknown or invalid")
+        elif _is_number(equity) and risk_amount > equity * MAX_RISK_PCT / 100.0:
+            reasons.append("risk amount exceeds 3% equity cap")
     if _is_number(equity) and _is_number(risk_pct):
         calculated_risk = equity * risk_pct / 100.0
         metrics["calculated_risk_amount"] = calculated_risk
-        if _is_number(risk_amount) and risk_amount > equity * MAX_RISK_PCT / 100.0:
-            reasons.append("risk amount exceeds 3% equity cap")
     side = str(candidate.get("side", "")).upper()
     entry, stop, target = candidate.get("entry"), candidate.get("stop"), candidate.get("target")
     if side not in {"BUY", "SELL"} or not all(_is_number(v) for v in (entry, stop, target)):
