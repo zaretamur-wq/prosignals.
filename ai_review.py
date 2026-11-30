@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import logging
+import math
 from types import MappingProxyType
 from typing import Any, Callable, Mapping
 
@@ -42,7 +43,12 @@ def _iso(value: datetime) -> str:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except (OverflowError, TypeError):
+        return False
 
 
 def snapshot_fingerprint(snapshot: Mapping[str, Any]) -> str:
