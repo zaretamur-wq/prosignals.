@@ -132,6 +132,6 @@ jobs:
             research/
             reports/
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 14
 
 # Countertrend candidate added to offline holdout research.
