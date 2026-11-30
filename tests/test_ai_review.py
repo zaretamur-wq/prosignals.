@@ -1,4 +1,5 @@
 import unittest
+import math
 from ai_review import AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint, validate_snapshot
 
 
@@ -151,6 +152,39 @@ class MultiAgentReviewTests(unittest.TestCase):
         result = run_review(s, agents_all("bullish"), True, now=NOW)
         self.assertTrue(result.hard_gate_blocked)
         self.assertIn("planned risk exceeds 3.0% maximum", result.validation_errors)
+
+    def test_nonfinite_risk_inputs_fail_closed(self):
+        for field, value in (("equity", math.nan), ("risk_pct", math.inf),
+                             ("daily_realized_pnl", -math.inf)):
+            with self.subTest(field=field):
+                s = sample_snapshot()
+                s["risk_context"][field] = value
+                result = run_review(s, agents_all("bullish"), True, now=NOW)
+                self.assertEqual(result.status, "ABSTAIN")
+                self.assertTrue(result.hard_gate_blocked)
+                self.assertTrue(any(f"risk_context missing/invalid number: {field}" in e
+                                  for e in result.validation_errors))
+
+    def test_nonfinite_candidate_prices_fail_closed(self):
+        for field, value in (("entry", math.nan), ("stop", math.inf),
+                             ("target", -math.inf)):
+            with self.subTest(field=field):
+                s = sample_snapshot()
+                s["candidate"][field] = value
+                result = run_review(s, agents_all("bullish"), True, now=NOW)
+                self.assertEqual(result.status, "ABSTAIN")
+                self.assertTrue(result.hard_gate_blocked)
+                self.assertIn("candidate side/entry/stop/target unknown or invalid",
+                              result.validation_errors)
+
+    def test_nonfinite_market_freshness_threshold_abstains(self):
+        s = sample_snapshot()
+        s["market_data_max_age_seconds"] = math.inf
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertEqual(result.verdict, "WAIT")
+        self.assertIn("market-data freshness threshold is unknown or invalid",
+                      result.validation_errors)
 
     def test_rr_below_two_blocks(self):
         s = sample_snapshot()
