@@ -165,6 +165,20 @@ class MultiAgentReviewTests(unittest.TestCase):
                 self.assertTrue(any(f"risk_context missing/invalid number: {field}" in e
                                   for e in result.validation_errors))
 
+    def test_supplied_risk_amount_is_validated_and_capped(self):
+        for value in (math.nan, math.inf, -0.01):
+            with self.subTest(value=value):
+                s = sample_snapshot()
+                s["risk_context"]["risk_amount"] = value
+                result = run_review(s, agents_all("bullish"), True, now=NOW)
+                self.assertTrue(result.hard_gate_blocked)
+                self.assertIn("risk amount unknown or invalid", result.validation_errors)
+        s = sample_snapshot()
+        s["risk_context"]["risk_amount"] = 3.01
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("risk amount exceeds 3% equity cap", result.validation_errors)
+
     def test_nonfinite_candidate_prices_fail_closed(self):
         for field, value in (("entry", math.nan), ("stop", math.inf),
                              ("target", -math.inf)):
