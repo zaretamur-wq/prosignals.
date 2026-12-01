@@ -51,6 +51,20 @@ def _is_number(value: Any) -> bool:
         return False
 
 
+def _is_json_value(value: Any) -> bool:
+    """Accept strict JSON values only; reject tuples, custom objects, and NaN/Inf."""
+    if value is None or isinstance(value, (str, bool, int)):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, list):
+        return all(_is_json_value(item) for item in value)
+    if isinstance(value, Mapping):
+        return all(isinstance(key, str) and _is_json_value(item)
+                   for key, item in value.items())
+    return False
+
+
 def snapshot_fingerprint(snapshot: Mapping[str, Any]) -> str:
     """Stable fingerprint for a decision snapshot, excluding any supplied ID."""
     payload = {k: v for k, v in snapshot.items() if k != "snapshot_id"}
@@ -110,17 +124,34 @@ def validate_snapshot(snapshot: Mapping[str, Any], now: str | None = None) -> li
                 errors.append("news/event context status is unknown or unverified")
             else:
                 source_time = news.get("source_timestamp")
+                max_news_age = news.get("max_age_seconds", 3600)
                 if not source_time:
                     errors.append("verified news context missing source timestamp")
-                else:
+                if not _is_number(max_news_age) or max_news_age <= 0:
+                    errors.append("news freshness threshold is invalid")
+                if source_time:
                     source_dt = _parse_time(source_time)
                     if source_dt > decision:
                         errors.append("news source timestamp is after decision timestamp")
-                    max_news_age = news.get("max_age_seconds", 3600)
-                    if not _is_number(max_news_age) or max_news_age <= 0:
-                        errors.append("news freshness threshold is invalid")
-                    elif (decision - source_dt).total_seconds() > max_news_age:
+                    elif _is_number(max_news_age) and max_news_age > 0 and (decision - source_dt).total_seconds() > max_news_age:
                         errors.append("news/event data is stale")
+            events = news.get("events")
+            if not isinstance(events, list):
+                errors.append("news/event context events must be a list")
+            else:
+                for index, event in enumerate(events):
+                    if not isinstance(event, Mapping):
+                        errors.append(f"news/event context event {index} must be an object")
+                        continue
+                    for field in ("source_timestamp", "published_at", "retrieved_at"):
+                        value = event.get(field)
+                        if value is None:
+                            continue
+                        event_dt = _parse_time(value)
+                        if event_dt > decision:
+                            errors.append(f"news/event {index} {field} is after decision timestamp")
+                        elif field in ("source_timestamp", "published_at") and _is_number(max_news_age) and max_news_age > 0 and (decision - event_dt).total_seconds() > max_news_age:
+                            errors.append(f"news/event {index} {field} is stale")
         if isinstance(risk, Mapping):
             for key in ("gate_pass", "spread_pass", "margin_pass", "minimum_lot_feasible"):
                 if key not in risk or not isinstance(risk.get(key), bool):
@@ -149,18 +180,33 @@ def validate_agent_output(output: Mapping[str, Any], expected_role: str,
             errors.append(f"missing output field: {key}")
     if errors:
         return errors
-    if output["agent"] != expected_role:
+    if not isinstance(output["agent"], str) or not output["agent"]:
+        errors.append("agent must be non-empty text")
+    elif output["agent"] != expected_role:
         errors.append("agent role mismatch")
-    if output["snapshot_id"] != snapshot_id:
+    if not isinstance(output["snapshot_id"], str) or not output["snapshot_id"]:
+        errors.append("snapshot_id must be non-empty text")
+    elif output["snapshot_id"] != snapshot_id:
         errors.append("snapshot ID mismatch")
     if not isinstance(output["assessment"], str) or output["assessment"] not in ASSESSMENTS:
         errors.append("invalid assessment")
     for field in ("evidence", "risks", "missing_data", "recommendation_conditions"):
         if not isinstance(output[field], list):
             errors.append(f"{field} must be a list")
+        else:
+            for index, item in enumerate(output[field]):
+                if field in ("missing_data", "recommendation_conditions"):
+                    if not isinstance(item, str):
+                        errors.append(f"{field}[{index}] must be text")
+                elif not isinstance(item, (str, Mapping)):
+                    errors.append(f"{field}[{index}] must be text or object")
+                if not _is_json_value(item):
+                    errors.append(f"{field}[{index] must be strict JSON")
     for field in ("invalidation", "recommendation", "confidence"):
-        if not isinstance(output[field], str):
-            errors.append(f"{field} must be text")
+        if not isinstance(output[field], str) or not output[field].strip():
+            errors.append(f"{field} must be non-empty text")
+    if not _is_json_value(output):
+        errors.append("agent output must contain strict JSON values only")
     try:
         stamp = _parse_time(output["timestamp"])
         decision = _parse_time(decision_timestamp)
@@ -219,7 +265,7 @@ def _market_scanner(snapshot: Mapping[str, Any], sid: str) -> dict[str, Any]:
         conditions=["scanner is the source of candidate signals; no signal is invented here"])
 
 
-def _risk_gate(snapshot: Mapping[str, Any], external_pass: bool) -> tuple[dict[str, Any], list[str]]:
+def _risk_gate(snapshot: Mapping[str, Any], external_pass: bool, sid: str) -> tuple[dict[str, Any], list[str]]:
     risk = snapshot.get("risk_context", {})
     candidate = snapshot.get("candidate", {})
     reasons: list[str] = []
@@ -278,7 +324,7 @@ def _risk_gate(snapshot: Mapping[str, Any], external_pass: bool) -> tuple[dict[s
             if rr + 1e-12 < BASELINE_RR:
                 reasons.append(f"risk/reward below {BASELINE_RR:.1f}R baseline")
     blocked = bool(reasons)
-    output = _structured("risk", snapshot.get("snapshot_id", snapshot_fingerprint(snapshot)),
+    output = _structured("risk", sid,
         snapshot.get("decision_timestamp", ""), "unknown" if blocked else "neutral",
         evidence=[{"source": "risk_context", "gate_pass": risk.get("gate_pass")}],
         risks=reasons, recommendation="BLOCK" if blocked else "PASS",
@@ -332,7 +378,7 @@ def run_review(snapshot: Mapping[str, Any], agents: Mapping[str, Agent],
     stamp = snapshot.get("decision_timestamp", "")
     snapshot_errors = validate_snapshot(snapshot, now=now)
     scanner = _market_scanner(snapshot, sid)
-    risk_output, risk_errors = _risk_gate(snapshot, hard_gates_pass)
+    risk_output, risk_errors = _risk_gate(snapshot, hard_gates_pass, sid)
     modules: dict[str, dict[str, Any]] = {
         "market_scanner": scanner, "risk": risk_output,
     }

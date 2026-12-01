@@ -214,6 +214,64 @@ class MultiAgentReviewTests(unittest.TestCase):
         self.assertTrue(result.hard_gate_blocked)
         self.assertIn("minimum_lot_feasible hard gate failed or unknown", result.validation_errors)
 
+    def test_news_event_future_published_at_abstains(self):
+        s = sample_snapshot()
+        s["news_context"]["events"] = [{
+            "title": "Scheduled event", "published_at": "2026-11-28T12:05:00Z"
+        }]
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("news/event 0 published_at is after decision timestamp",
+                      result.validation_errors)
+
+    def test_news_event_stale_source_abstains(self):
+        s = sample_snapshot()
+        s["news_context"]["events"] = [{
+            "title": "Old article", "source_timestamp": "2026-11-28T10:00:00Z"
+        }]
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("news/event 0 source_timestamp is stale",
+                      result.validation_errors)
+
+    def test_news_events_must_be_explicit_list(self):
+        s = sample_snapshot()
+        s["news_context"]["events"] = "unknown"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("news/event context events must be a list",
+                      result.validation_errors)
+
+    def test_agent_output_rejects_non_text_conditions(self):
+        s = sample_snapshot()
+        a = agents_all()
+        a["strategy"] = lambda snapshot, sid: {
+            **agent_for("strategy")(snapshot, sid),
+            "recommendation_conditions": [123],
+        }
+        result = run_review(s, a, True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("strategy: recommendation_conditions[0] must be text",
+                      result.validation_errors)
+
+    def test_agent_output_rejects_nonfinite_nested_evidence(self):
+        s = sample_snapshot()
+        a = agents_all()
+        a["strategy"] = lambda snapshot, sid: {
+            **agent_for("strategy")(snapshot, sid),
+            "evidence": [{"score": math.nan}],
+        }
+        result = run_review(s, a, True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertTrue(any("strict JSON" in e for e in result.validation_errors))
+
+    def test_risk_module_uses_computed_fingerprint_when_supplied_id_is_bad(self):
+        s = sample_snapshot()
+        s["snapshot_id"] = "wrong-fingerprint"
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.module_outputs["risk"]["snapshot_id"],
+                         result.snapshot_id)
+
     def test_agent_exception_abstains(self):
         a = agents_all()
         a["news"] = lambda snapshot, sid: (_ for _ in ()).throw(TimeoutError("offline mock timeout"))
