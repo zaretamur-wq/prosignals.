@@ -1,16 +1,18 @@
 //+------------------------------------------------------------------+
-//| ProSignals Multi-Market Scalper v1.01 - DEMO ONLY                 |
+//| ProSignals Multi-Market Scalper v1.02 - DEMO ONLY                 |
 //| XM-friendly symbol resolver | M5 momentum trigger | M15 EMA context |
-//| ATR stops, break-even/trailing, risk sizing, daily loss halt        |
+//| ATR stops, break-even/trailing, capped risk sizing, daily loss halt |
 //+------------------------------------------------------------------+
 #property strict
-#property version "1.01"
+#property version "1.02"
 #include <Trade/Trade.mqh>
 CTrade trade;
 input string InpSymbols="XAUUSD,EURUSD,GBPUSD,USDJPY,AUDUSD";
 input string InpGoldAlias="GOLD";
 input bool InpAllowOrders=true;
 input double InpRiskPercent=0.50;
+input double InpMaxRiskUSDPerTrade=2.00; // HARD dollar risk cap
+input double InpMaxLotsPerTrade=0.10;     // HARD volume cap
 input double InpDailyLossLimitUSD=6.00;
 input int InpMaxSpreadPoints=35;
 input int InpFastEMA=9;
@@ -44,7 +46,8 @@ string ResolveSymbol(string base)
   if(upperBase=="XAUUSD" && gold!="" && StringFind(upperCandidate,gold)==0 && (best=="" || StringLen(candidate)<StringLen(best))) best=candidate;
  }
  if(best!="" && SymbolSelect(best,true)){ Print("Symbol resolved: ",base," -> ",best); return best; }
- Print("Could not resolve broker symbol for ",base,"; add exact Market Watch name to InpSymbols."); return "";
+ Print("Could not resolve broker symbol for ",base,"; add exact Market Watch name to InpSymbols.");
+ return "";
 }
 bool BufferValue(int handle,int buffer,int shift,double &value){ double a[]; ArraySetAsSeries(a,true); if(handle==INVALID_HANDLE || CopyBuffer(handle,buffer,shift,1,a)!=1) return false; value=a[0]; return MathIsValidNumber(value); }
 bool NewM5Bar(int i){ datetime t=iTime(states[i].symbol,PERIOD_M5,0); if(t<=0 || t==states[i].lastM5Bar) return false; states[i].lastM5Bar=t; return true; }
@@ -52,13 +55,22 @@ bool HasOurPosition(string symbol){ for(int i=PositionsTotal()-1;i>=0;i--){ ulon
 int VolumeDigits(double step){ int d=0; while(d<8 && MathAbs(step-NormalizeDouble(step,d))>1e-8) d++; return d; }
 double CalcLots(string symbol,ENUM_ORDER_TYPE type,double entry,double sl)
 {
- double risk=AccountInfoDouble(ACCOUNT_EQUITY)*InpRiskPercent/100.0, loss=0.0;
- if(!OrderCalcProfit(type,symbol,1.0,entry,sl,loss) || loss>=0) return 0.0;
- double step=SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP), minv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN), maxv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MAX);
- if(step<=0 || minv<=0) return 0.0;
- double lots=MathFloor((risk/MathAbs(loss))/step)*step; lots=MathMin(maxv,lots);
- if(lots<minv) return 0.0; // never round volume up above risk budget
- return NormalizeDouble(lots,VolumeDigits(step));
+ double equityRisk=AccountInfoDouble(ACCOUNT_EQUITY)*InpRiskPercent/100.0;
+ double risk=MathMin(equityRisk,InpMaxRiskUSDPerTrade),loss1Lot=0.0;
+ if(risk<=0 || InpMaxRiskUSDPerTrade<=0 || InpMaxLotsPerTrade<=0) return 0.0;
+ if(!OrderCalcProfit(type,symbol,1.0,entry,sl,loss1Lot) || loss1Lot>=0) return 0.0;
+ double step=SymbolInfoDouble(symbol,SYMBOL_VOLUME_STEP),minv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MIN),maxv=SymbolInfoDouble(symbol,SYMBOL_VOLUME_MAX);
+ if(step<=0 || minv<=0 || maxv<=0) return 0.0;
+ double allowedMax=MathMin(maxv,InpMaxLotsPerTrade);
+ double lots=MathFloor((risk/MathAbs(loss1Lot))/step)*step;
+ lots=MathMin(allowedMax,lots);
+ if(lots<minv) return 0.0; // never round up to minimum lot
+ lots=NormalizeDouble(lots,VolumeDigits(step));
+ // Final safety check after volume-step normalization: refuse if calculated risk exceeds budget.
+ double finalLoss=0.0;
+ if(!OrderCalcProfit(type,symbol,lots,entry,sl,finalLoss) || finalLoss>=0 || MathAbs(finalLoss)>risk+0.01) return 0.0;
+ Print("Risk sizing ",symbol," lots=",DoubleToString(lots,VolumeDigits(step))," estimatedSLRisk=$",DoubleToString(MathAbs(finalLoss),2)," cap=$",DoubleToString(risk,2));
+ return lots;
 }
 double CurrentFloatingPL(){ double pl=0.0; for(int i=PositionsTotal()-1;i>=0;i--){ ulong ticket=PositionGetTicket(i); if(ticket>0 && PositionGetInteger(POSITION_MAGIC)==InpMagic) pl+=PositionGetDouble(POSITION_PROFIT)+PositionGetDouble(POSITION_SWAP); } return pl; }
 void UpdateDailyPL()
@@ -109,7 +121,7 @@ void ScanSymbol(int i)
 int OnInit()
 {
  if(AccountInfoInteger(ACCOUNT_TRADE_MODE)!=ACCOUNT_TRADE_MODE_DEMO){ Print("SAFETY BLOCK: ProSignals Scalper is DEMO-ONLY; live account rejected."); return INIT_FAILED; }
- if(InpRiskPercent<=0 || InpRiskPercent>3 || InpDailyLossLimitUSD<=0 || InpStopATR<=0 || InpTrailATR<=0 || InpBreakEvenATR<0) return INIT_PARAMETERS_INCORRECT;
+ if(InpRiskPercent<=0 || InpRiskPercent>3 || InpMaxRiskUSDPerTrade<=0 || InpMaxLotsPerTrade<=0 || InpDailyLossLimitUSD<=0 || InpStopATR<=0 || InpTrailATR<=0 || InpBreakEvenATR<0) return INIT_PARAMETERS_INCORRECT;
  string raw[]; int n=StringSplit(InpSymbols,',',raw); if(n<1) return INIT_PARAMETERS_INCORRECT;
  ArrayResize(states,n); trade.SetExpertMagicNumber(InpMagic); trade.SetDeviationInPoints(15); trade.SetAsyncMode(false);
  for(int i=0;i<n;i++){
@@ -118,10 +130,11 @@ int OnInit()
   states[i].fastM5=iMA(s,PERIOD_M5,InpFastEMA,0,MODE_EMA,PRICE_CLOSE); states[i].slowM5=iMA(s,PERIOD_M5,InpSlowEMA,0,MODE_EMA,PRICE_CLOSE);
   states[i].contextM15=iMA(s,PERIOD_M15,InpContextEMA,0,MODE_EMA,PRICE_CLOSE); states[i].atrM5=iATR(s,PERIOD_M5,InpATRPeriod);
   if(states[i].fastM5==INVALID_HANDLE || states[i].slowM5==INVALID_HANDLE || states[i].contextM15==INVALID_HANDLE || states[i].atrM5==INVALID_HANDLE){ Print("Indicator initialization failed for ",s); states[i].symbol=""; continue; }
-  states[i].lastM5Bar=iTime(s,PERIOD_M5,0); // wait for next closed M5 bar
+  states[i].lastM5Bar=iTime(s,PERIOD_M5,0);
  }
  RefreshDay(); EventSetTimer(MathMax(1,InpTimerSeconds));
- Print("ProSignals Scalper initialized in DEMO mode. Check symbol-resolution messages in Experts log."); return INIT_SUCCEEDED;
+ Print("ProSignals Scalper initialized in DEMO mode. Check symbol-resolution messages in Experts log. Risk cap/trade=$",DoubleToString(InpMaxRiskUSDPerTrade,2)," | lot cap=",DoubleToString(InpMaxLotsPerTrade,2));
+ return INIT_SUCCEEDED;
 }
 void OnTimer(){ RefreshDay(); UpdateDailyPL(); for(int i=0;i<ArraySize(states);i++) ScanSymbol(i); Comment("ProSignals Scalper DEMO | Realized: $",DoubleToString(dayRealized,2)," | Floating: $",DoubleToString(CurrentFloatingPL(),2)," | Daily halt: ",(lossHalt?"ON":"OFF")); }
 void OnDeinit(const int reason){ EventKillTimer(); for(int i=0;i<ArraySize(states);i++){ if(states[i].fastM5!=INVALID_HANDLE) IndicatorRelease(states[i].fastM5); if(states[i].slowM5!=INVALID_HANDLE) IndicatorRelease(states[i].slowM5); if(states[i].contextM15!=INVALID_HANDLE) IndicatorRelease(states[i].contextM15); if(states[i].atrM5!=INVALID_HANDLE) IndicatorRelease(states[i].atrM5); } Comment(""); }
