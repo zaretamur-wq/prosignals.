@@ -201,7 +201,7 @@ def validate_agent_output(output: Mapping[str, Any], expected_role: str,
                 elif not isinstance(item, (str, Mapping)):
                     errors.append(f"{field}[{index}] must be text or object")
                 if not _is_json_value(item):
-                    errors.append(f"{field}[{index] must be strict JSON")
+                    errors.append(f"{field}[{index}] must be strict JSON")
     for field in ("invalidation", "recommendation", "confidence"):
         if not isinstance(output[field], str) or not output[field].strip():
             errors.append(f"{field} must be non-empty text")
