@@ -175,6 +175,10 @@ def validate_agent_output(output: Mapping[str, Any], expected_role: str,
     required = ("agent", "snapshot_id", "timestamp", "assessment", "evidence", "risks",
                 "invalidation", "missing_data", "confidence", "recommendation",
                 "recommendation_conditions")
+    allowed_fields = set(required)
+    for key in output:
+        if not isinstance(key, str) or key not in allowed_fields:
+            errors.append(f"unexpected output field: {key!r}")
     for key in required:
         if key not in output:
             errors.append(f"missing output field: {key}")
@@ -300,6 +304,11 @@ def _risk_gate(snapshot: Mapping[str, Any], external_pass: bool, sid: str) -> tu
             reasons.append("risk amount unknown or invalid")
         elif _is_number(equity) and risk_amount > equity * MAX_RISK_PCT / 100.0:
             reasons.append("risk amount exceeds 3% equity cap")
+        elif _is_number(equity) and _is_number(risk_pct):
+            expected_amount = equity * risk_pct / 100.0
+            tolerance = max(0.01, expected_amount * 0.01)
+            if abs(risk_amount - expected_amount) > tolerance:
+                reasons.append("risk amount does not match equity and risk percentage")
     if _is_number(equity) and _is_number(risk_pct):
         calculated_risk = equity * risk_pct / 100.0
         metrics["calculated_risk_amount"] = calculated_risk
