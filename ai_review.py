@@ -89,7 +89,7 @@ def validate_snapshot(snapshot: Mapping[str, Any], now: str | None = None) -> li
     if not isinstance(snapshot, Mapping):
         return ["snapshot must be an object"]
     if not _is_json_value(snapshot):
-        return ["snapshot must contain strict JSON values only"]
+        errors.append("snapshot must contain strict JSON values only")
     required = ("instrument", "timeframe", "decision_timestamp", "market_data_timestamp",
                 "candidate", "risk_context", "news_context")
     for key in required:
@@ -409,6 +409,9 @@ def run_review(snapshot: Mapping[str, Any], agents: Mapping[str, Agent],
     if snapshot_errors:
         errors.extend(snapshot_errors)
         dissent.extend(snapshot_errors)
+        if risk_errors:
+            errors.extend(risk_errors)
+            dissent.extend(f"risk gate: {reason}" for reason in risk_errors)
         modules["desk_lead"] = _desk_lead(snapshot, sid, stamp, "ABSTAIN", dissent,
             errors, bool(risk_errors), modules)
         return _finish(snapshot, sid, "ABSTAIN", "WAIT", {}, dissent,
