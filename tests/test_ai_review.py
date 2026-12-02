@@ -165,6 +165,14 @@ class MultiAgentReviewTests(unittest.TestCase):
                 self.assertTrue(any(f"risk_context missing/invalid number: {field}" in e
                                   for e in result.validation_errors))
 
+    def test_supplied_risk_amount_must_match_equity_and_risk_percentage(self):
+        s = sample_snapshot()
+        s["risk_context"]["risk_amount"] = 2.0
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        self.assertTrue(result.hard_gate_blocked)
+        self.assertIn("risk amount does not match equity and risk percentage",
+                      result.validation_errors)
+
     def test_supplied_risk_amount_is_validated_and_capped(self):
         for value in (math.nan, math.inf, -0.01):
             with self.subTest(value=value):
@@ -240,6 +248,18 @@ class MultiAgentReviewTests(unittest.TestCase):
         result = run_review(s, agents_all(), True, now=NOW)
         self.assertEqual(result.status, "ABSTAIN")
         self.assertIn("news/event context events must be a list",
+                      result.validation_errors)
+
+    def test_agent_output_rejects_unexpected_fields(self):
+        s = sample_snapshot()
+        a = agents_all()
+        a["strategy"] = lambda snapshot, sid: {
+            **agent_for("strategy")(snapshot, sid),
+            "provider_debug": {"raw": "must not pass through"},
+        }
+        result = run_review(s, a, True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertIn("strategy: unexpected output field: 'provider_debug'",
                       result.validation_errors)
 
     def test_agent_output_rejects_non_text_conditions(self):
