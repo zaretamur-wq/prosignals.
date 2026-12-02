@@ -48,6 +48,17 @@ class MultiAgentReviewTests(unittest.TestCase):
         s["snapshot_id"] = "not part of payload"
         self.assertEqual(snapshot_fingerprint(s), snapshot_fingerprint(dict(s)))
 
+    def test_non_json_snapshot_fails_closed_without_hashing(self):
+        s = sample_snapshot()
+        s["candidate"]["non_json"] = object()
+        with self.assertRaises(ValueError):
+            snapshot_fingerprint(s)
+        result = run_review(s, agents_all(), True, now=NOW)
+        self.assertEqual(result.status, "ABSTAIN")
+        self.assertEqual(result.snapshot_id, "invalid-snapshot")
+        self.assertIn("snapshot must contain strict JSON values only",
+                      result.validation_errors)
+
     def test_future_market_data_rejected(self):
         s = sample_snapshot()
         s["market_data_timestamp"] = "2026-11-28T12:01:00Z"
