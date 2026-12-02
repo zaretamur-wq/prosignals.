@@ -95,7 +95,7 @@ def validate_snapshot(snapshot: Mapping[str, Any], now: str | None = None) -> li
     for key in required:
         if key not in snapshot:
             errors.append(f"missing field: {key}")
-    if errors:
+    if any(error.startswith("missing field: ") for error in errors):
         return errors
 
     try:
