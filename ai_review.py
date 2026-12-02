@@ -66,9 +66,11 @@ def _is_json_value(value: Any) -> bool:
 
 
 def snapshot_fingerprint(snapshot: Mapping[str, Any]) -> str:
-    """Stable fingerprint for a decision snapshot, excluding any supplied ID."""
+    """Stable fingerprint for a strict-JSON decision snapshot, excluding its supplied ID."""
+    if not isinstance(snapshot, Mapping) or not _is_json_value(snapshot):
+        raise ValueError("snapshot must contain strict JSON values only")
     payload = {k: v for k, v in snapshot.items() if k != "snapshot_id"}
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return sha256(encoded.encode("utf-8")).hexdigest()
 
 
@@ -84,6 +86,10 @@ def _freeze(value: Any) -> Any:
 
 def validate_snapshot(snapshot: Mapping[str, Any], now: str | None = None) -> list[str]:
     errors: list[str] = []
+    if not isinstance(snapshot, Mapping):
+        return ["snapshot must be an object"]
+    if not _is_json_value(snapshot):
+        return ["snapshot must contain strict JSON values only"]
     required = ("instrument", "timeframe", "decision_timestamp", "market_data_timestamp",
                 "candidate", "risk_context", "news_context")
     for key in required:
@@ -383,9 +389,16 @@ def _finish(snapshot: Mapping[str, Any], sid: str, status: str, verdict: str,
 def run_review(snapshot: Mapping[str, Any], agents: Mapping[str, Agent],
               hard_gates_pass: bool, now: str | None = None) -> ReviewResult:
     """Run injected offline/mock advisory agents and deterministic hard gates."""
-    sid = snapshot_fingerprint(snapshot)
+    if not isinstance(snapshot, Mapping):
+        snapshot = {}
+        snapshot_errors = ["snapshot must be an object"]
+    else:
+        snapshot_errors = validate_snapshot(snapshot, now=now)
+    try:
+        sid = snapshot_fingerprint(snapshot)
+    except ValueError:
+        sid = "invalid-snapshot"
     stamp = snapshot.get("decision_timestamp", "")
-    snapshot_errors = validate_snapshot(snapshot, now=now)
     scanner = _market_scanner(snapshot, sid)
     risk_output, risk_errors = _risk_gate(snapshot, hard_gates_pass, sid)
     modules: dict[str, dict[str, Any]] = {
