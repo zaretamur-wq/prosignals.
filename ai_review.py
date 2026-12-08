@@ -230,6 +230,66 @@ def validate_agent_output(output: Mapping[str, Any], expected_role: str,
     return errors
 
 
+def validate_desk_lead_output(output: Mapping[str, Any], snapshot_id: str,
+                              decision_timestamp: str, now: str | None = None) -> list[str]:
+    """Validate deterministic Desk Lead output independently; reject schema drift."""
+    required = {"agent", "snapshot_id", "timestamp", "assessment", "evidence",
+                "risks", "invalidation", "missing_data", "confidence",
+                "recommendation", "recommendation_conditions", "preserved_dissent",
+                "hard_gate_blocked", "validation_errors", "module_assessments"}
+    errors: list[str] = []
+    if not isinstance(output, Mapping):
+        return ["Desk Lead output must be an object"]
+    for key in output:
+        if key not in required:
+            errors.append(f"Desk Lead unexpected field: {key!r}")
+    for key in required:
+        if key not in output:
+            errors.append(f"Desk Lead missing field: {key}")
+    if errors:
+        return errors
+    if output["agent"] != "desk_lead":
+        errors.append("Desk Lead role mismatch")
+    if output["snapshot_id"] != snapshot_id:
+        errors.append("Desk Lead snapshot ID mismatch")
+    if output["assessment"] not in ASSESSMENTS:
+        errors.append("Desk Lead assessment invalid")
+    if not isinstance(output["hard_gate_blocked"], bool):
+        errors.append("Desk Lead hard_gate_blocked must be boolean")
+    for field in ("evidence", "risks", "missing_data", "recommendation_conditions"):
+        if not isinstance(output[field], list) or not _is_json_value(output[field]):
+            errors.append(f"Desk Lead {field} must be a strict JSON list")
+    for field in ("preserved_dissent", "validation_errors"):
+        if not isinstance(output[field], list) or not all(isinstance(x, str) for x in output[field]):
+            errors.append(f"Desk Lead {field} must be a list of text")
+    assessments = output["module_assessments"]
+    if not isinstance(assessments, Mapping):
+        errors.append("Desk Lead module_assessments must be an object")
+    else:
+        expected_modules = {"strategy", "bull_case", "skeptic", "news", "risk", "market_scanner"}
+        if set(assessments) != expected_modules:
+            errors.append("Desk Lead module_assessments keys mismatch")
+        if any(value not in ASSESSMENTS for value in assessments.values()):
+            errors.append("Desk Lead module assessment invalid")
+    if output["hard_gate_blocked"] and output["recommendation"] in {"BUY_CANDIDATE", "SELL_CANDIDATE"}:
+        errors.append("Desk Lead cannot recommend a candidate when hard risk gate is blocked")
+    if output["recommendation"] not in {"BUY_CANDIDATE", "SELL_CANDIDATE", "WAIT", "ABSTAIN"}:
+        errors.append("Desk Lead recommendation invalid")
+    try:
+        stamp = _parse_time(output["timestamp"])
+        decision = _parse_time(decision_timestamp)
+        current = _parse_time(now) if now else datetime.now(timezone.utc)
+        if stamp > decision:
+            errors.append("Desk Lead timestamp is after decision timestamp")
+        if stamp > current:
+            errors.append("Desk Lead timestamp is in the future")
+    except (ValueError, TypeError) as exc:
+        errors.append(str(exc))
+    if not _is_json_value(output):
+        errors.append("Desk Lead output must contain strict JSON values only")
+    return errors
+
+
 @dataclass(frozen=True)
 class ReviewResult:
     snapshot_id: str
@@ -412,8 +472,15 @@ def run_review(snapshot: Mapping[str, Any], agents: Mapping[str, Agent],
         if risk_errors:
             errors.extend(risk_errors)
             dissent.extend(f"risk gate: {reason}" for reason in risk_errors)
-        modules["desk_lead"] = _desk_lead(snapshot, sid, stamp, "ABSTAIN", dissent,
-            errors, bool(risk_errors), modules)
+        lead = _desk_lead(snapshot, sid, stamp, "ABSTAIN", dissent,
+                           errors, bool(risk_errors), modules)
+        lead_errors = validate_desk_lead_output(lead, sid, stamp, now=now)
+        if lead_errors:
+            errors.extend(f"desk_lead: {item}" for item in lead_errors)
+            dissent.extend(f"desk_lead: {item}" for item in lead_errors)
+            lead = _desk_lead(snapshot, sid, stamp, "ABSTAIN", dissent,
+                              errors, bool(risk_errors), modules)
+        modules["desk_lead"] = lead
         return _finish(snapshot, sid, "ABSTAIN", "WAIT", {}, dissent,
                        bool(risk_errors), errors, modules, now)
 
@@ -471,7 +538,18 @@ def run_review(snapshot: Mapping[str, Any], agents: Mapping[str, Agent],
     elif not blocked and expected == "bearish":
         verdict = "SELL_CANDIDATE"
     status = "ABSTAIN" if errors or hard_block else "COMPLETE"
-    modules["desk_lead"] = _desk_lead(snapshot, sid, stamp, verdict, dissent, errors,
-        hard_block, modules)
+    lead = _desk_lead(snapshot, sid, stamp, verdict, dissent, errors,
+                       hard_block, modules)
+    lead_errors = validate_desk_lead_output(lead, sid, stamp, now=now)
+    if lead_errors:
+        errors.extend(f"desk_lead: {item}" for item in lead_errors)
+        dissent.extend(f"desk_lead: {item}" for item in lead_errors)
+        status, verdict = "ABSTAIN", "WAIT"
+        lead = _desk_lead(snapshot, sid, stamp, "ABSTAIN", dissent, errors,
+                          hard_block, modules)
+        second_pass = validate_desk_lead_output(lead, sid, stamp, now=now)
+        if second_pass:
+            errors.extend(f"desk_lead: {item}" for item in second_pass)
+    modules["desk_lead"] = lead
     return _finish(snapshot, sid, status, verdict, outputs, dissent, hard_block,
                    errors, modules, now)
