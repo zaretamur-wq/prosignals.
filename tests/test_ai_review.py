@@ -365,7 +365,7 @@ class MultiAgentReviewTests(unittest.TestCase):
         s["risk_context"]["daily_realized_pnl"] = -6.0
         result = run_review(s, agents_all("bullish"), True, now=NOW)
         lead = result.module_outputs["desk_lead"]
-        self.assertEqual(lead["recommendation"], "ABSTAIN")
+        self.assertEqual(lead["recommendation"], "WAIT")
         self.assertTrue(lead["hard_gate_blocked"])
         self.assertTrue(lead["preserved_dissent"])
         self.assertEqual(validate_desk_lead_output(
