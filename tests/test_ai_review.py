@@ -1,6 +1,6 @@
 import unittest
 import math
-from ai_review import AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint, validate_snapshot
+from ai_review import (AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint,\n                       validate_desk_lead_output, validate_snapshot)
 
 
 DECISION = "2026-11-28T12:00:00Z"
@@ -338,6 +338,44 @@ class MultiAgentReviewTests(unittest.TestCase):
         self.assertEqual(result.audit_log[0]["snapshot_id"], result.snapshot_id)
         self.assertEqual(result.audit_log[0]["verdict"], "BUY_CANDIDATE")
         self.assertEqual(len(result.agent_outputs), len(AGENT_ROLES))
+
+    def test_desk_lead_output_passes_dedicated_schema(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = result.module_outputs["desk_lead"]
+        self.assertEqual(validate_desk_lead_output(
+            lead, result.snapshot_id, DECISION, now=NOW), [])
+
+    def test_desk_lead_rejects_wrong_snapshot_fingerprint(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        lead["snapshot_id"] = "tampered"
+        self.assertIn("Desk Lead snapshot ID mismatch",
+                      validate_desk_lead_output(lead, result.snapshot_id, DECISION, now=NOW))
+
+    def test_desk_lead_rejects_future_timestamp(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        lead["timestamp"] = "2026-11-28T12:01:00Z"
+        self.assertIn("Desk Lead timestamp is after decision timestamp",
+                      validate_desk_lead_output(lead, result.snapshot_id, DECISION, now=NOW))
+
+    def test_desk_lead_preserves_dissent_and_cannot_override_hard_gate(self):
+        s = sample_snapshot()
+        s["risk_context"]["daily_realized_pnl"] = -6.0
+        result = run_review(s, agents_all("bullish"), True, now=NOW)
+        lead = result.module_outputs["desk_lead"]
+        self.assertEqual(lead["recommendation"], "ABSTAIN")
+        self.assertTrue(lead["hard_gate_blocked"])
+        self.assertTrue(lead["preserved_dissent"])
+        self.assertEqual(validate_desk_lead_output(
+            lead, result.snapshot_id, DECISION, now=NOW), [])
+
+    def test_desk_lead_rejects_schema_drift(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        lead["unreviewed_override"] = True
+        self.assertIn("Desk Lead unexpected field: 'unreviewed_override'",
+                      validate_desk_lead_output(lead, result.snapshot_id, DECISION, now=NOW))
 
     def test_external_hard_gate_blocks_even_if_agents_agree(self):
         result = run_review(sample_snapshot(), agents_all("bullish"), False, now=NOW)
