@@ -1,6 +1,7 @@
 import unittest
 import math
-from ai_review import (AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint,\n                       validate_desk_lead_output, validate_snapshot)
+from ai_review import (AGENT_ROLES, DESK_MODULES, run_review, snapshot_fingerprint,
+                       validate_desk_lead_output, validate_snapshot)
 
 
 DECISION = "2026-11-28T12:00:00Z"
