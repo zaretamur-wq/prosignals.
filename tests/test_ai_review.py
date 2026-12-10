@@ -371,6 +371,13 @@ class MultiAgentReviewTests(unittest.TestCase):
         self.assertEqual(validate_desk_lead_output(
             lead, result.snapshot_id, DECISION, now=NOW), [])
 
+    def test_desk_lead_rejects_unhashable_recommendation(self):
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        lead["recommendation"] = ["BUY_CANDIDATE"]
+        errors = validate_desk_lead_output(lead, result.snapshot_id, DECISION, now=NOW)
+        self.assertIn("Desk Lead recommendation must be text", errors)
+
     def test_desk_lead_rejects_schema_drift(self):
         result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
         lead = dict(result.module_outputs["desk_lead"])
