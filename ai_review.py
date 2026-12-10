@@ -271,10 +271,14 @@ def validate_desk_lead_output(output: Mapping[str, Any], snapshot_id: str,
             errors.append("Desk Lead module_assessments keys mismatch")
         if any(not isinstance(value, str) or value not in ASSESSMENTS for value in assessments.values()):
             errors.append("Desk Lead module assessment invalid")
-    if output["hard_gate_blocked"] and output["recommendation"] in {"BUY_CANDIDATE", "SELL_CANDIDATE"}:
-        errors.append("Desk Lead cannot recommend a candidate when hard risk gate is blocked")
-    if not isinstance(output["recommendation"], str) or output["recommendation"] not in {"BUY_CANDIDATE", "SELL_CANDIDATE", "WAIT", "ABSTAIN"}:
+    recommendation = output["recommendation"]
+    allowed_recommendations = {"BUY_CANDIDATE", "SELL_CANDIDATE", "WAIT", "ABSTAIN"}
+    if not isinstance(recommendation, str):
+        errors.append("Desk Lead recommendation must be text")
+    elif recommendation not in allowed_recommendations:
         errors.append("Desk Lead recommendation invalid")
+    elif output["hard_gate_blocked"] and recommendation in {"BUY_CANDIDATE", "SELL_CANDIDATE"}:
+        errors.append("Desk Lead cannot recommend a candidate when hard risk gate is blocked")
     try:
         stamp = _parse_time(output["timestamp"])
         decision = _parse_time(decision_timestamp)
