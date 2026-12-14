@@ -39,7 +39,8 @@ def _metrics(pnls: list[float], starting_capital: float) -> dict[str, Any]:
         "win_rate": sum(p > 0 for p in pnls) / len(pnls) if pnls else None,
         "net_pnl": sum(pnls),
         "net_expectancy": sum(pnls) / len(pnls) if pnls else None,
-        "profit_factor": gains / losses if losses else None,\n        "no_gross_losses": losses == 0,
+        "profit_factor": gains / losses if losses else None,
+        "no_gross_losses": losses == 0,
         "max_drawdown_pct": 100 * max_drawdown,
         "ending_equity": equity,
     }
