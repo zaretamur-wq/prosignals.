@@ -1,0 +1,80 @@
+import unittest
+
+from ai_review import AGENT_ROLES
+from agent_replay import compare_replay
+
+
+def snapshot(minute=0):
+    stamp = f"2026-11-28T12:{minute:02d}:00Z"
+    return {
+        "instrument": "EURUSD", "timeframe": "M15",
+        "decision_timestamp": stamp, "market_data_timestamp": stamp,
+        "candidate": {"side": "BUY", "entry": 1.1, "stop": 1.09,
+                      "target": 1.12, "timestamp": stamp},
+        "risk_context": {"gate_pass": True, "equity": 100.0,
+                         "risk_pct": 3.0, "daily_realized_pnl": 0.0,
+                         "spread_pass": True, "margin_pass": True,
+                         "minimum_lot_feasible": True},
+        "news_context": {"status": "VERIFIED", "source_timestamp": stamp,
+                         "events": []},
+    }
+
+
+def reviewers(assessment="bullish"):
+    result = {}
+    for role in AGENT_ROLES:
+        def reviewer(data, sid, role=role):
+            return {
+                "agent": role, "snapshot_id": sid, "timestamp": data["decision_timestamp"],
+                "assessment": assessment, "evidence": [], "risks": [],
+                "invalidation": "scanner setup invalidated", "missing_data": [],
+                "confidence": "uncalibrated", "recommendation": "advisory only",
+                "recommendation_conditions": [],
+            }
+        result[role] = reviewer
+    return result
+
+
+class AgentReplayTests(unittest.TestCase):
+    def test_identical_rows_and_costs(self):
+        report = compare_replay(
+            [snapshot(0), snapshot(1)],
+            [{"gross_pnl": 4.0, "total_cost": 0.5},
+             {"gross_pnl": -2.0, "total_cost": 0.5}], reviewers())
+        self.assertEqual(report["baseline"]["trade_count"], 2)
+        self.assertEqual(report["baseline"]["net_pnl"], 1.0)
+        self.assertEqual(report["advisory"]["trade_count"], 2)
+
+    def test_conflict_counts_missed_winner_and_false_block(self):
+        report = compare_replay([snapshot(0)],
+            [{"gross_pnl": 3.0, "total_cost": 0.2}], reviewers("neutral"))
+        self.assertEqual(report["advisory"]["trade_count"], 0)
+        self.assertEqual(report["missed_winners"], 1)
+        self.assertEqual(report["false_blocks"], 1)
+
+    def test_hard_risk_gate_block_counts_avoided_loser(self):
+        data = snapshot(0)
+        data["risk_context"]["daily_realized_pnl"] = -6.0
+        report = compare_replay([data],
+            [{"gross_pnl": -2.0, "total_cost": 0.2}], reviewers())
+        self.assertEqual(report["advisory"]["trade_count"], 0)
+        self.assertEqual(report["avoided_losers"], 1)
+
+    def test_chronology_and_cost_validation(self):
+        with self.assertRaisesRegex(ValueError, "strictly chronological"):
+            compare_replay([snapshot(1), snapshot(0)],
+                [{"gross_pnl": 1, "total_cost": 0},
+                 {"gross_pnl": 1, "total_cost": 0}], reviewers())
+        with self.assertRaisesRegex(ValueError, "invalid gross_pnl"):
+            compare_replay([snapshot(0)],
+                [{"gross_pnl": 1, "total_cost": -1}], reviewers())
+
+    def test_role_and_ledger_validation(self):
+        with self.assertRaisesRegex(ValueError, "all advisory roles"):
+            compare_replay([snapshot()], [], {})
+        with self.assertRaisesRegex(ValueError, "lengths differ"):
+            compare_replay([snapshot()], [], reviewers())
+
+
+if __name__ == "__main__":
+    unittest.main()
