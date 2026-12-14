@@ -1,0 +1,127 @@
+"""Chronological, cost-inclusive comparison of scanner baseline vs advisory desk.
+
+The outcome ledger is deliberately separate from decision snapshots: reviewers
+receive only point-in-time snapshots, never realized outcomes. This module is
+research-only and does not place or prepare orders.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from time import perf_counter
+from typing import Any, Callable, Iterable, Mapping
+
+from ai_review import AGENT_ROLES, run_review
+
+
+def _timestamp(value: str) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError("timestamp must be ISO-8601 text")
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is None:
+        raise ValueError("timestamp must include timezone")
+    return parsed
+
+
+def _metrics(pnls: list[float], starting_capital: float) -> dict[str, Any]:
+    equity = float(starting_capital)
+    peak = equity
+    max_drawdown = 0.0
+    for pnl in pnls:
+        equity += pnl
+        peak = max(peak, equity)
+        if peak > 0:
+            max_drawdown = max(max_drawdown, (peak - equity) / peak)
+    gains = sum(p for p in pnls if p > 0)
+    losses = -sum(p for p in pnls if p < 0)
+    return {
+        "trade_count": len(pnls),
+        "win_rate": sum(p > 0 for p in pnls) / len(pnls) if pnls else None,
+        "net_pnl": sum(pnls),
+        "net_expectancy": sum(pnls) / len(pnls) if pnls else None,
+        "profit_factor": gains / losses if losses else (None if not gains else float("inf")),
+        "max_drawdown_pct": 100 * max_drawdown,
+        "ending_equity": equity,
+    }
+
+
+def compare_replay(
+    snapshots: Iterable[Mapping[str, Any]],
+    outcome_ledger: Iterable[Mapping[str, Any]],
+    agents: Mapping[str, Callable],
+    *,
+    starting_capital: float = 100.0,
+    hard_gates_pass: bool = True,
+) -> dict[str, Any]:
+    """Compare scanner baseline with desk-filtered candidates on identical rows.
+
+    Each outcome-ledger row must contain gross_pnl and total_cost in account
+    currency. Costs are subtracted once. The ledger is never passed to agents.
+    Rows must be pre-aligned to snapshots and ordered chronologically.
+    """
+    if starting_capital <= 0:
+        raise ValueError("starting_capital must be positive")
+    if set(agents) != set(AGENT_ROLES):
+        raise ValueError("all advisory roles must be supplied exactly once")
+    decisions = list(snapshots)
+    outcomes = list(outcome_ledger)
+    if len(decisions) != len(outcomes):
+        raise ValueError("snapshot and outcome-ledger lengths differ")
+
+    baseline: list[float] = []
+    reviewed: list[float] = []
+    avoided_losers = missed_winners = false_blocks = 0
+    latencies: list[float] = []
+    abstentions = 0
+    previous = None
+
+    for index, (snapshot, outcome) in enumerate(zip(decisions, outcomes)):
+        if not isinstance(snapshot, Mapping) or not isinstance(outcome, Mapping):
+            raise ValueError(f"row {index} must contain objects")
+        stamp = _timestamp(snapshot.get("decision_timestamp"))
+        if previous is not None and stamp <= previous:
+            raise ValueError("snapshots must be strictly chronological")
+        previous = stamp
+        gross, cost = outcome.get("gross_pnl"), outcome.get("total_cost")
+        if (isinstance(gross, bool) or not isinstance(gross, (int, float))
+                or isinstance(cost, bool) or not isinstance(cost, (int, float))
+                or not all(map(lambda x: __import__("math").isfinite(x), (gross, cost)))
+                or cost < 0):
+            raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
+        net = float(gross) - float(cost)
+        baseline.append(net)
+
+        started = perf_counter()
+        result = run_review(snapshot, agents, hard_gates_pass, now=snapshot["decision_timestamp"])
+        latencies.append((perf_counter() - started) * 1000)
+        accepted = result.status == "COMPLETE" and result.verdict in {
+            "BUY_CANDIDATE", "SELL_CANDIDATE"
+        } and not result.hard_gate_blocked
+        if result.status == "ABSTAIN":
+            abstentions += 1
+        if accepted:
+            reviewed.append(net)
+        elif net < 0:
+            avoided_losers += 1
+        elif net > 0:
+            missed_winners += 1
+            false_blocks += 1
+
+    return {
+        "status": "RESEARCH_ONLY",
+        "rows": len(decisions),
+        "baseline": _metrics(baseline, starting_capital),
+        "advisory": _metrics(reviewed, starting_capital),
+        "avoided_losers": avoided_losers,
+        "missed_winners": missed_winners,
+        "false_blocks": false_blocks,
+        "abstentions": abstentions,
+        "review_latency_ms_mean": sum(latencies) / len(latencies) if latencies else None,
+        "review_latency_ms_max": max(latencies) if latencies else None,
+        "cost_model": "per-row total_cost subtracted once from gross_pnl",
+        "limitations": [
+            "Outcome ledger is assumed independently generated by a cost-inclusive execution simulator.",
+            "One aligned candidate per row; overlapping position and portfolio constraints are not simulated here.",
+            "Latency measures local advisory harness execution, not remote LLM latency.",
+            "No profitability claim or live execution is implied.",
+        ],
+    }
