@@ -7,6 +7,7 @@ research-only and does not place or prepare orders.
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from time import perf_counter
 from typing import Any, Callable, Iterable, Mapping
 
@@ -38,7 +39,7 @@ def _metrics(pnls: list[float], starting_capital: float) -> dict[str, Any]:
         "win_rate": sum(p > 0 for p in pnls) / len(pnls) if pnls else None,
         "net_pnl": sum(pnls),
         "net_expectancy": sum(pnls) / len(pnls) if pnls else None,
-        "profit_factor": gains / losses if losses else (None if not gains else float("inf")),
+        "profit_factor": gains / losses if losses else None,\n        "no_gross_losses": losses == 0,
         "max_drawdown_pct": 100 * max_drawdown,
         "ending_equity": equity,
     }
@@ -58,8 +59,9 @@ def compare_replay(
     currency. Costs are subtracted once. The ledger is never passed to agents.
     Rows must be pre-aligned to snapshots and ordered chronologically.
     """
-    if starting_capital <= 0:
-        raise ValueError("starting_capital must be positive")
+    if (isinstance(starting_capital, bool) or not isinstance(starting_capital, (int, float))
+            or not math.isfinite(starting_capital) or starting_capital <= 0):
+        raise ValueError("starting_capital must be finite and positive")
     if set(agents) != set(AGENT_ROLES):
         raise ValueError("all advisory roles must be supplied exactly once")
     decisions = list(snapshots)
@@ -84,7 +86,7 @@ def compare_replay(
         gross, cost = outcome.get("gross_pnl"), outcome.get("total_cost")
         if (isinstance(gross, bool) or not isinstance(gross, (int, float))
                 or isinstance(cost, bool) or not isinstance(cost, (int, float))
-                or not all(map(lambda x: __import__("math").isfinite(x), (gross, cost)))
+                or not all(math.isfinite(x) for x in (gross, cost))
                 or cost < 0):
             raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
         net = float(gross) - float(cost)
