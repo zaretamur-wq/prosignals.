@@ -63,8 +63,12 @@ def compare_replay(
     if (isinstance(starting_capital, bool) or not isinstance(starting_capital, (int, float))
             or not math.isfinite(starting_capital) or starting_capital <= 0):
         raise ValueError("starting_capital must be finite and positive")
-    if set(agents) != set(AGENT_ROLES):
+    if not isinstance(hard_gates_pass, bool):
+        raise ValueError("hard_gates_pass must be boolean")
+    if not isinstance(agents, Mapping) or set(agents) != set(AGENT_ROLES):
         raise ValueError("all advisory roles must be supplied exactly once")
+    if any(not callable(agents[role]) for role in AGENT_ROLES):
+        raise ValueError("every advisory role must be callable")
     decisions = list(snapshots)
     outcomes = list(outcome_ledger)
     if len(decisions) != len(outcomes):
