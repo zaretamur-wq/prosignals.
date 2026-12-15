@@ -75,6 +75,17 @@ class AgentReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lengths differ"):
             compare_replay([snapshot()], [], reviewers())
 
+    def test_non_boolean_hard_gate_configuration_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "hard_gates_pass must be boolean"):
+            compare_replay([snapshot()], [{"gross_pnl": 1, "total_cost": 0}],
+                           reviewers(), hard_gates_pass="false")
+
+    def test_non_callable_reviewer_fails_closed(self):
+        agents = reviewers()
+        agents["news"] = None
+        with self.assertRaisesRegex(ValueError, "every advisory role must be callable"):
+            compare_replay([snapshot()], [{"gross_pnl": 1, "total_cost": 0}], agents)
+
 
 if __name__ == "__main__":
     unittest.main()
