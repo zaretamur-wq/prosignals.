@@ -88,6 +88,11 @@ def compare_replay(
         if previous is not None and stamp <= previous:
             raise ValueError("snapshots must be strictly chronological")
         previous = stamp
+        outcome_stamp = _timestamp(outcome.get("decision_timestamp"))
+        if outcome_stamp != stamp:
+            raise ValueError(
+                f"outcome row {index} timestamp does not match snapshot decision_timestamp"
+            )
         gross, cost = outcome.get("gross_pnl"), outcome.get("total_cost")
         if (isinstance(gross, bool) or not isinstance(gross, (int, float))
                 or isinstance(cost, bool) or not isinstance(cost, (int, float))
