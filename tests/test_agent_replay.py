@@ -63,8 +63,8 @@ class AgentReplayTests(unittest.TestCase):
     def test_chronology_and_cost_validation(self):
         with self.assertRaisesRegex(ValueError, "strictly chronological"):
             compare_replay([snapshot(1), snapshot(0)],
-                [{"decision_timestamp": snapshot(0)["decision_timestamp"], "gross_pnl": 1, "total_cost": 0},
-                 {"gross_pnl": 1, "total_cost": 0}], reviewers())
+                [{"decision_timestamp": snapshot(1)["decision_timestamp"], "gross_pnl": 1, "total_cost": 0},
+                 {"decision_timestamp": snapshot(0)["decision_timestamp"], "gross_pnl": 1, "total_cost": 0}], reviewers())
         with self.assertRaisesRegex(ValueError, "invalid gross_pnl"):
             compare_replay([snapshot(0)],
                 [{"decision_timestamp": snapshot(0)["decision_timestamp"], "gross_pnl": 1, "total_cost": -1}], reviewers())
