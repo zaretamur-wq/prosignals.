@@ -44,6 +44,9 @@ class AgentReplayTests(unittest.TestCase):
         self.assertEqual(report["baseline"]["trade_count"], 2)
         self.assertEqual(report["baseline"]["net_pnl"], 1.0)
         self.assertEqual(report["advisory"]["trade_count"], 2)
+        self.assertAlmostEqual(report["baseline"]["total_cost"], 1.0)
+        self.assertAlmostEqual(report["baseline"]["mean_cost_per_trade"], 0.5)
+        self.assertAlmostEqual(report["advisory"]["total_cost"], 1.0)
 
     def test_conflict_counts_missed_winner_and_false_block(self):
         report = compare_replay([snapshot(0)],
