@@ -23,7 +23,8 @@ def _timestamp(value: str) -> datetime:
     return parsed
 
 
-def _metrics(pnls: list[float], starting_capital: float) -> dict[str, Any]:
+def _metrics(pnls: list[float], starting_capital: float,
+             costs: list[float] | None = None) -> dict[str, Any]:
     equity = float(starting_capital)
     peak = equity
     max_drawdown = 0.0
@@ -34,8 +35,11 @@ def _metrics(pnls: list[float], starting_capital: float) -> dict[str, Any]:
             max_drawdown = max(max_drawdown, (peak - equity) / peak)
     gains = sum(p for p in pnls if p > 0)
     losses = -sum(p for p in pnls if p < 0)
+    cost_values = costs or []
     return {
         "trade_count": len(pnls),
+        "total_cost": sum(cost_values),
+        "mean_cost_per_trade": sum(cost_values) / len(cost_values) if cost_values else None,
         "win_rate": sum(p > 0 for p in pnls) / len(pnls) if pnls else None,
         "net_pnl": sum(pnls),
         "net_expectancy": sum(pnls) / len(pnls) if pnls else None,
@@ -75,7 +79,9 @@ def compare_replay(
         raise ValueError("snapshot and outcome-ledger lengths differ")
 
     baseline: list[float] = []
+    baseline_costs: list[float] = []
     reviewed: list[float] = []
+    reviewed_costs: list[float] = []
     avoided_losers = missed_winners = false_blocks = 0
     latencies: list[float] = []
     abstentions = 0
@@ -101,6 +107,7 @@ def compare_replay(
             raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
         net = float(gross) - float(cost)
         baseline.append(net)
+        baseline_costs.append(float(cost))
 
         started = perf_counter()
         result = run_review(snapshot, agents, hard_gates_pass, now=snapshot["decision_timestamp"])
@@ -112,6 +119,7 @@ def compare_replay(
             abstentions += 1
         if accepted:
             reviewed.append(net)
+            reviewed_costs.append(float(cost))
         elif net < 0:
             avoided_losers += 1
         elif net > 0:
@@ -121,8 +129,8 @@ def compare_replay(
     return {
         "status": "RESEARCH_ONLY",
         "rows": len(decisions),
-        "baseline": _metrics(baseline, starting_capital),
-        "advisory": _metrics(reviewed, starting_capital),
+        "baseline": _metrics(baseline, starting_capital, baseline_costs),
+        "advisory": _metrics(reviewed, starting_capital, reviewed_costs),
         "avoided_losers": avoided_losers,
         "missed_winners": missed_winners,
         "false_blocks": false_blocks,
