@@ -1,0 +1,219 @@
+//@version=6
+strategy("Zeek Liquidity Sweep Reversal — ProSignals Research", overlay=true,
+     initial_capital=100, currency=currency.USD, pyramiding=0,
+     commission_type=strategy.commission.cash_per_order, commission_value=0,
+     process_orders_on_close=false, calc_on_order_fills=true)
+
+// Research translation of the user's Liquidity Sweep Reversal specification.
+// Intended chart: XAUUSD M15. No broker orders are sent by TradingView Strategy Tester.
+// News clearance is a manual historical limitation: do not interpret results as
+// news-filtered unless the tested period has independently verified calendar data.
+
+pivotN = input.int(3, "Confirmed swing strength", minval=2, maxval=10)
+eqTolAtr = input.float(0.10, "Equal-level tolerance (ATR)", minval=0.01, step=0.01)
+sweepAtr = input.float(0.10, "Minimum sweep depth (ATR)", minval=0.05, step=0.05)
+minFvgAtr = input.float(0.20, "Minimum FVG size (ATR)", minval=0.05, step=0.05)
+maxConfirmBars = input.int(8, "Max bars to displacement + MSS", minval=1, maxval=8)
+limitExpiry = input.int(10, "Limit expiry bars", minval=1, maxval=10)
+atrLen = input.int(14, "ATR length")
+spreadPrice = input.float(0.30, "Spread in price units (set from broker data)", minval=0)
+minQuality = input.int(7, "Minimum quality score", minval=7, maxval=10)
+newsClear = input.bool(false, "Verified no high-impact news within +/-60 minutes")
+useSession = input.bool(true, "London / New York entry windows")
+riskPct = input.float(3.0, "Planned risk % (research only)", minval=0.1, maxval=3.0)
+maxHoldBars = input.int(48, "Maximum holding bars", minval=1)
+useFvgOnly = input.bool(false, "Require FVG (otherwise use OB mitigation)")
+
+atr = ta.atr(atrLen)
+ph = ta.pivothigh(high, pivotN, pivotN)
+pl = ta.pivotlow(low, pivotN, pivotN)
+var float lastPH = na
+var float prevPH = na
+var int lastPHBar = na
+var float lastPL = na
+var float prevPL = na
+var int lastPLBar = na
+if not na(ph)
+    prevPH := lastPH
+    lastPH := ph
+    lastPHBar := bar_index - pivotN
+if not na(pl)
+    prevPL := lastPL
+    lastPL := pl
+    lastPLBar := bar_index - pivotN
+
+eqh = not na(lastPH) and not na(prevPH) and math.abs(lastPH - prevPH) <= eqTolAtr * atr and math.abs(lastPHBar - nz(lastPHBar[1], lastPHBar)) >= 6
+eql = not na(lastPL) and not na(prevPL) and math.abs(lastPL - prevPL) <= eqTolAtr * atr and math.abs(lastPLBar - nz(lastPLBar[1], lastPLBar)) >= 6
+
+// Completed higher-timeframe values only; no look-ahead into unfinished H4/D1 bars.
+h4Close = request.security(syminfo.tickerid, "240", close[1], lookahead=barmerge.lookahead_on)
+h4Ema50 = request.security(syminfo.tickerid, "240", ta.ema(close, 50)[1], lookahead=barmerge.lookahead_on)
+d1Close = request.security(syminfo.tickerid, "D", close[1], lookahead=barmerge.lookahead_on)
+d1Ema50 = request.security(syminfo.tickerid, "D", ta.ema(close, 50)[1], lookahead=barmerge.lookahead_on)
+h4Hi = request.security(syminfo.tickerid, "240", ta.highest(high, 50)[1], lookahead=barmerge.lookahead_on)
+h4Lo = request.security(syminfo.tickerid, "240", ta.lowest(low, 50)[1], lookahead=barmerge.lookahead_on)
+premium = close > (h4Hi + h4Lo) / 2
+discount = close < (h4Hi + h4Lo) / 2
+longBias = (h4Close > h4Ema50) or (discount and d1Close >= d1Ema50)
+shortBias = (h4Close < h4Ema50) or (premium and d1Close <= d1Ema50)
+
+// UTC liquidity references: prior day/week and Asian session range.
+pdh = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdl = request.security(syminfo.tickerid, "D", low[1], lookahead=barmerge.lookahead_on)
+pwh = request.security(syminfo.tickerid, "W", high[1], lookahead=barmerge.lookahead_on)
+pwl = request.security(syminfo.tickerid, "W", low[1], lookahead=barmerge.lookahead_on)
+inAsia = not na(time(timeframe.period, "0000-0600", "Etc/UTC"))
+inLondon = not na(time(timeframe.period, "0700-1100", "Etc/UTC"))
+inNY = not na(time(timeframe.period, "1200-1600", "Etc/UTC"))
+var float asiaHi = na
+var float asiaLo = na
+newUtcDay = dayofmonth(time, "Etc/UTC") != dayofmonth(time[1], "Etc/UTC")
+if newUtcDay
+    asiaHi := na
+    asiaLo := na
+if inAsia
+    asiaHi := na(asiaHi) ? high : math.max(asiaHi, high)
+    asiaLo := na(asiaLo) ? low : math.min(asiaLo, low)
+sessionOK = not useSession or inLondon or inNY
+
+// Liquidity pools: equal highs/lows, prior day/week and Asian extremes.
+bsl = (eqh ? lastPH : na)
+ssl = (eql ? lastPL : na)
+bsl := na(bsl) ? pdh : math.max(bsl, pdh)
+ssl := na(ssl) ? pdl : math.min(ssl, pdl)
+bsl := na(asiaHi) ? bsl : math.max(bsl, asiaHi)
+ssl := na(asiaLo) ? ssl : math.min(ssl, asiaLo)
+bsl := math.max(bsl, pwh)
+ssl := math.min(ssl, pwl)
+
+sellSweep = not na(bsl) and high >= bsl + sweepAtr * atr and close < bsl
+buySweep = not na(ssl) and low <= ssl - sweepAtr * atr and close > ssl
+
+var int sweepBar = na
+var int sweepDir = 0 // +1 buy after SSL; -1 sell after BSL
+var float sweepExtreme = na
+var float sweptLevel = na
+if strategy.position_size == 0 and (sellSweep or buySweep)
+    sweepBar := bar_index
+    sweepDir := buySweep ? 1 : -1
+    sweepExtreme := buySweep ? low : high
+    sweptLevel := buySweep ? ssl : bsl
+
+body = math.abs(close - open)
+bearDisp = (close < open and body >= 1.5 * atr) or
+     (bar_index >= 2 and close < open and close[1] < open[1] and close[2] < open[2] and
+      body + math.abs(close[1]-open[1]) + math.abs(close[2]-open[2]) >= 2.0 * atr)
+bullDisp = (close > open and body >= 1.5 * atr) or
+     (bar_index >= 2 and close > open and close[1] > open[1] and close[2] > open[2] and
+      body + math.abs(close[1]-open[1]) + math.abs(close[2]-open[2]) >= 2.0 * atr)
+bearMss = not na(lastPL) and close < lastPL
+bullMss = not na(lastPH) and close > lastPH
+withinConfirm = not na(sweepBar) and bar_index > sweepBar and bar_index <= sweepBar + maxConfirmBars
+bearConfirm = withinConfirm and sweepDir == -1 and bearDisp and bearMss
+bullConfirm = withinConfirm and sweepDir == 1 and bullDisp and bullMss
+
+bearFvg = bar_index >= 2 and low[2] > high and (low[2] - high) >= minFvgAtr * atr
+bullFvg = bar_index >= 2 and high[2] < low and (low - high[2]) >= minFvgAtr * atr
+bearFvgMid = (high + low[2]) / 2
+bullFvgMid = (high[2] + low) / 2
+// Last opposing candle is used as the OB fallback zone.
+bearObMid = (open[1] + close[1]) / 2
+bullObMid = (open[1] + close[1]) / 2
+bearEntry = bearFvg ? bearFvgMid : bearObMid
+bullEntry = bullFvg ? bullFvgMid : bullObMid
+
+// Quality score follows the build spec; news clearance is mandatory.
+killzone = inLondon or inNY
+multiPool = eqh or eql or not na(pdh) or not na(pdl)
+disp2 = body >= 2.0 * atr
+wickRatioSell = (high - math.max(open, close)) / math.max(high-low, syminfo.mintick)
+wickRatioBuy = (math.min(open, close) - low) / math.max(high-low, syminfo.mintick)
+bearScore = (shortBias ? 2 : 0) + (multiPool ? 2 : 0) + (killzone ? 1 : 0) +
+     (disp2 ? 1 : 0) + (bearFvg ? 1 : 0) + (wickRatioSell >= 0.60 ? 1 : 0) + 1
+bullScore = (longBias ? 2 : 0) + (multiPool ? 2 : 0) + (killzone ? 1 : 0) +
+     (disp2 ? 1 : 0) + (bullFvg ? 1 : 0) + (wickRatioBuy >= 0.60 ? 1 : 0) + 1
+
+var float activeStop = na
+var float activeTp1 = na
+var float activeTp2 = na
+var int entryBar = na
+var bool tp1Done = false
+canEnter = strategy.position_size == 0 and sessionOK and newsClear and not na(atr) and atr > 0
+if not na(sweepBar) and bar_index > sweepBar + maxConfirmBars
+    sweepBar := na
+    sweepDir := 0
+
+if canEnter and bearConfirm and shortBias and bearScore >= minQuality and (bearFvg or not useFvgOnly)
+    entry = bearEntry
+    stop = sweepExtreme + 0.2 * atr + spreadPrice
+    risk = stop - entry
+    tp2 = entry - 2.5 * risk
+    opposing = math.min(pdl, asiaLo)
+    tp2 := not na(opposing) and opposing < entry ? math.max(opposing, tp2) : tp2
+    rr = (entry - tp2) / risk
+    if risk >= 0.5 * atr and risk <= 2.5 * atr and rr >= 1.5
+        activeStop := stop
+        activeTp1 := entry - risk
+        activeTp2 := tp2
+        entryBar := bar_index
+        tp1Done := false
+        strategy.entry("LS-S", strategy.short, limit=entry)
+        strategy.exit("LS-S-TP1", "LS-S", limit=activeTp1, stop=activeStop, qty_percent=50)
+        strategy.exit("LS-S-TP2", "LS-S", limit=activeTp2, stop=activeStop)
+        sweepBar := na
+
+if canEnter and bullConfirm and longBias and bullScore >= minQuality and (bullFvg or not useFvgOnly)
+    entry = bullEntry
+    stop = sweepExtreme - 0.2 * atr - spreadPrice
+    risk = entry - stop
+    tp2 = entry + 2.5 * risk
+    opposing = math.max(pdh, asiaHi)
+    tp2 := not na(opposing) and opposing > entry ? math.min(opposing, tp2) : tp2
+    rr = (tp2 - entry) / risk
+    if risk >= 0.5 * atr and risk <= 2.5 * atr and rr >= 1.5
+        activeStop := stop
+        activeTp1 := entry + risk
+        activeTp2 := tp2
+        entryBar := bar_index
+        tp1Done := false
+        strategy.entry("LS-L", strategy.long, limit=entry)
+        strategy.exit("LS-L-TP1", "LS-L", limit=activeTp1, stop=activeStop, qty_percent=50)
+        strategy.exit("LS-L-TP2", "LS-L", limit=activeTp2, stop=activeStop)
+        sweepBar := na
+
+// Cancel unfilled limits after 10 bars or if sweep extreme is invalidated.
+if strategy.position_size == 0 and not na(entryBar) and bar_index > entryBar + limitExpiry
+    strategy.cancel("LS-L")
+    strategy.cancel("LS-S")
+    entryBar := na
+if strategy.position_size == 0 and not na(sweepExtreme)
+    if (sweepDir == -1 and close > sweepExtreme) or (sweepDir == 1 and close < sweepExtreme)
+        strategy.cancel("LS-L")
+        strategy.cancel("LS-S")
+        sweepBar := na
+        entryBar := na
+
+if strategy.position_size != 0
+    if strategy.position_size > 0 and low <= activeTp1
+        tp1Done := true
+    if strategy.position_size < 0 and high >= activeTp1
+        tp1Done := true
+    if tp1Done
+        activeStop := strategy.position_avg_price + (strategy.position_size > 0 ? spreadPrice : -spreadPrice)
+        if strategy.position_size > 0
+            activeStop := math.max(activeStop, nz(lastPL, activeStop))
+        else
+            activeStop := math.min(activeStop, nz(lastPH, activeStop))
+        strategy.exit("LS-L-TP1", "LS-L", limit=activeTp1, stop=activeStop, qty_percent=50)
+        strategy.exit("LS-L-TP2", "LS-L", limit=activeTp2, stop=activeStop)
+        strategy.exit("LS-S-TP1", "LS-S", limit=activeTp1, stop=activeStop, qty_percent=50)
+        strategy.exit("LS-S-TP2", "LS-S", limit=activeTp2, stop=activeStop)
+    if not na(entryBar) and bar_index - entryBar >= maxHoldBars
+        strategy.close_all(comment="time stop")
+    if dayofweek == dayofweek.friday and hour(time, "Etc/UTC") >= 21
+        strategy.close_all(comment="Friday close")
+
+plot(bsl, "BSL liquidity", color=color.new(color.red, 20), style=plot.style_linebr)
+plot(ssl, "SSL liquidity", color=color.new(color.lime, 20), style=plot.style_linebr)
+plotshape(sellSweep, "BSL sweep", shape.triangledown, location.abovebar, color.red, size=size.tiny)
+plotshape(buySweep, "SSL sweep", shape.triangleup, location.belowbar, color.lime, size=size.tiny)
