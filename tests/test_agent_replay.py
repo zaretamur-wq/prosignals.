@@ -104,6 +104,19 @@ class AgentReplayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "every advisory role must be callable"):
             compare_replay([snapshot()], [{"gross_pnl": 1, "total_cost": 0}], agents)
 
+    def test_external_hard_gate_blocks_profitable_candidate(self):
+        row = snapshot(0)
+        report = compare_replay(
+            [row],
+            [{"decision_timestamp": row["decision_timestamp"],
+              "gross_pnl": 2.0, "total_cost": 0.1}],
+            reviewers(),
+            hard_gates_pass=False,
+        )
+        self.assertEqual(report["advisory"]["trade_count"], 0)
+        self.assertEqual(report["missed_winners"], 1)
+        self.assertEqual(report["false_blocks"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
