@@ -1,6 +1,6 @@
 //@version=6
 strategy("Zeek Liquidity Sweep Reversal — ProSignals Research", overlay=true,
-     initial_capital=100, currency=currency.USD, pyramiding=0,
+     initial_capital=100, currency=currency.USD, pyramiding=0, default_qty_type=strategy.fixed, default_qty_value=0.01,
      commission_type=strategy.commission.cash_per_order, commission_value=0,
      process_orders_on_close=false, calc_on_order_fills=true)
 
@@ -21,6 +21,8 @@ minQuality = input.int(7, "Minimum quality score", minval=7, maxval=10)
 newsClear = input.bool(false, "Verified no high-impact news within +/-60 minutes")
 useSession = input.bool(true, "London / New York entry windows")
 riskPct = input.float(3.0, "Planned risk % (research only)", minval=0.1, maxval=3.0)
+minQty = input.float(0.01, "Broker minimum quantity", minval=0.000001)
+qtyStep = input.float(0.01, "Broker quantity step", minval=0.000001)
 maxHoldBars = input.int(48, "Maximum holding bars", minval=1)
 useFvgOnly = input.bool(false, "Require FVG (otherwise use OB mitigation)")
 
@@ -30,20 +32,24 @@ pl = ta.pivotlow(low, pivotN, pivotN)
 var float lastPH = na
 var float prevPH = na
 var int lastPHBar = na
+var int prevPHBar = na
 var float lastPL = na
 var float prevPL = na
 var int lastPLBar = na
+var int prevPLBar = na
 if not na(ph)
     prevPH := lastPH
+    prevPHBar := lastPHBar
     lastPH := ph
     lastPHBar := bar_index - pivotN
 if not na(pl)
     prevPL := lastPL
+    prevPLBar := lastPLBar
     lastPL := pl
     lastPLBar := bar_index - pivotN
 
-eqh = not na(lastPH) and not na(prevPH) and math.abs(lastPH - prevPH) <= eqTolAtr * atr and math.abs(lastPHBar - nz(lastPHBar[1], lastPHBar)) >= 6
-eql = not na(lastPL) and not na(prevPL) and math.abs(lastPL - prevPL) <= eqTolAtr * atr and math.abs(lastPLBar - nz(lastPLBar[1], lastPLBar)) >= 6
+eqh = not na(lastPH) and not na(prevPH) and not na(prevPHBar) and math.abs(lastPH - prevPH) <= eqTolAtr * atr and math.abs(lastPHBar - prevPHBar) >= 6
+eql = not na(lastPL) and not na(prevPL) and not na(prevPLBar) and math.abs(lastPL - prevPL) <= eqTolAtr * atr and math.abs(lastPLBar - prevPLBar) >= 6
 
 // Completed higher-timeframe values only; no look-ahead into unfinished H4/D1 bars.
 h4Close = request.security(syminfo.tickerid, "240", close[1], lookahead=barmerge.lookahead_on)
@@ -157,9 +163,11 @@ if canEnter and bearConfirm and shortBias and bearScore >= minQuality and (bearF
         activeTp2 := tp2
         entryBar := bar_index
         tp1Done := false
-        strategy.entry("LS-S", strategy.short, limit=entry)
-        strategy.exit("LS-S-TP1", "LS-S", limit=activeTp1, stop=activeStop, qty_percent=50)
-        strategy.exit("LS-S-TP2", "LS-S", limit=activeTp2, stop=activeStop)
+        qty = math.floor(((strategy.equity * riskPct / 100.0) / (risk * syminfo.pointvalue)) / qtyStep) * qtyStep
+        if qty >= minQty
+            strategy.entry("LS-S", strategy.short, qty=qty, limit=entry)
+            strategy.exit("LS-S-TP1", "LS-S", limit=activeTp1, stop=activeStop, qty_percent=50)
+            strategy.exit("LS-S-TP2", "LS-S", limit=activeTp2, stop=activeStop, qty_percent=50)
         sweepBar := na
 
 if canEnter and bullConfirm and longBias and bullScore >= minQuality and (bullFvg or not useFvgOnly)
@@ -176,9 +184,11 @@ if canEnter and bullConfirm and longBias and bullScore >= minQuality and (bullFv
         activeTp2 := tp2
         entryBar := bar_index
         tp1Done := false
-        strategy.entry("LS-L", strategy.long, limit=entry)
-        strategy.exit("LS-L-TP1", "LS-L", limit=activeTp1, stop=activeStop, qty_percent=50)
-        strategy.exit("LS-L-TP2", "LS-L", limit=activeTp2, stop=activeStop)
+        qty = math.floor(((strategy.equity * riskPct / 100.0) / (risk * syminfo.pointvalue)) / qtyStep) * qtyStep
+        if qty >= minQty
+            strategy.entry("LS-L", strategy.long, qty=qty, limit=entry)
+            strategy.exit("LS-L-TP1", "LS-L", limit=activeTp1, stop=activeStop, qty_percent=50)
+            strategy.exit("LS-L-TP2", "LS-L", limit=activeTp2, stop=activeStop, qty_percent=50)
         sweepBar := na
 
 // Cancel unfilled limits after 10 bars or if sweep extreme is invalidated.
