@@ -123,14 +123,19 @@ bullFvg = bar_index >= 2 and high[2] < low and (low - high[2]) >= minFvgAtr * at
 bearFvgMid = (high + low[2]) / 2
 bullFvgMid = (high[2] + low) / 2
 // Last opposing candle is used as the OB fallback zone.
-bearObMid = (open[1] + close[1]) / 2
-bullObMid = (open[1] + close[1]) / 2
-bearEntry = bearFvg ? bearFvgMid : bearObMid
-bullEntry = bullFvg ? bullFvgMid : bullObMid
+// OB fallback uses the origin/open of the last opposing candle, not an arbitrary FVG.
+bearObOrigin = open[1]
+bullObOrigin = open[1]
+bearEntry = bearFvg ? bearFvgMid : bearObOrigin
+bullEntry = bullFvg ? bullFvgMid : bullObOrigin
 
 // Quality score follows the build spec; news clearance is mandatory.
 killzone = inLondon or inNY
-multiPool = eqh or eql or not na(pdh) or not na(pdl)
+multiPool = eqh or eql or (not na(sweptLevel) and (
+     math.abs(sweptLevel-pdh) <= 0.1*atr or math.abs(sweptLevel-pdl) <= 0.1*atr or
+     math.abs(sweptLevel-pwh) <= 0.1*atr or math.abs(sweptLevel-pwl) <= 0.1*atr or
+     (not na(asiaHi) and math.abs(sweptLevel-asiaHi) <= 0.1*atr) or
+     (not na(asiaLo) and math.abs(sweptLevel-asiaLo) <= 0.1*atr)))
 disp2 = body >= 2.0 * atr
 wickRatioSell = (high - math.max(open, close)) / math.max(high-low, syminfo.mintick)
 wickRatioBuy = (math.min(open, close) - low) / math.max(high-low, syminfo.mintick)
