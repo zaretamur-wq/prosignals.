@@ -254,6 +254,9 @@ def validate_desk_lead_output(output: Mapping[str, Any], snapshot_id: str,
         errors.append("Desk Lead snapshot ID mismatch")
     if not isinstance(output["assessment"], str) or output["assessment"] not in ASSESSMENTS:
         errors.append("Desk Lead assessment invalid")
+    for field in ("invalidation", "confidence"):
+        if not isinstance(output[field], str) or not output[field].strip():
+            errors.append(f"Desk Lead {field} must be non-empty text")
     if not isinstance(output["hard_gate_blocked"], bool):
         errors.append("Desk Lead hard_gate_blocked must be boolean")
     for field in ("evidence", "risks", "missing_data", "recommendation_conditions"):
