@@ -311,6 +311,22 @@ class MultiAgentReviewTests(unittest.TestCase):
         self.assertEqual(result.status, "ABSTAIN")
         self.assertTrue(any("news: agent failed" in e for e in result.validation_errors))
 
+    def test_desk_lead_rejects_non_text_missing_data_and_conditions(self):
+        from ai_review import validate_desk_lead_output
+        s = sample_snapshot()
+        sid = snapshot_fingerprint(s)
+        result = run_review(s, agents_all(), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        for field in ("missing_data", "recommendation_conditions"):
+            for value in ([123], [""], ["   "]):
+                with self.subTest(field=field, value=value):
+                    bad = dict(lead)
+                    bad[field] = value
+                    errors = validate_desk_lead_output(bad, sid, DECISION, now=NOW)
+                    self.assertTrue(any(
+                        f"Desk Lead {field} must contain non-empty text items" in e
+                        for e in errors))
+
     def test_strategy_skeptic_conflict_preserves_dissent(self):
         a = agents_all()
         a["strategy"] = agent_for("strategy", "bullish")
