@@ -262,6 +262,10 @@ def validate_desk_lead_output(output: Mapping[str, Any], snapshot_id: str,
     for field in ("evidence", "risks", "missing_data", "recommendation_conditions"):
         if not isinstance(output[field], list) or not _is_json_value(output[field]):
             errors.append(f"Desk Lead {field} must be a strict JSON list")
+    for field in ("missing_data", "recommendation_conditions"):
+        if isinstance(output[field], list) and not all(
+                isinstance(item, str) and item.strip() for item in output[field]):
+            errors.append(f"Desk Lead {field} must contain non-empty text items")
     for field in ("preserved_dissent", "validation_errors"):
         if not isinstance(output[field], list) or not all(isinstance(x, str) for x in output[field]):
             errors.append(f"Desk Lead {field} must be a list of text")
