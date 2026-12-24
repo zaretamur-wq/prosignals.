@@ -376,6 +376,31 @@ class MultiAgentReviewTests(unittest.TestCase):
         self.assertIn("Desk Lead timestamp is after decision timestamp",
                       validate_desk_lead_output(lead, result.snapshot_id, DECISION, now=NOW))
 
+    def test_desk_lead_rejects_scalar_evidence_and_risk_entries(self):
+        from ai_review import validate_desk_lead_output
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        for field in ("evidence", "risks"):
+            bad = dict(lead)
+            bad[field] = [123]
+            with self.subTest(field=field):
+                self.assertIn(
+                    f"Desk Lead {field} entries must be text or objects",
+                    validate_desk_lead_output(bad, result.snapshot_id, DECISION, now=NOW))
+
+    def test_desk_lead_rejects_blank_dissent_and_validation_errors(self):
+        from ai_review import validate_desk_lead_output
+        result = run_review(sample_snapshot(), agents_all("bullish"), True, now=NOW)
+        lead = dict(result.module_outputs["desk_lead"])
+        for field in ("preserved_dissent", "validation_errors"):
+            for value in ([""], ["   "], [123]):
+                bad = dict(lead)
+                bad[field] = value
+                with self.subTest(field=field, value=value):
+                    self.assertIn(
+                        f"Desk Lead {field} must contain non-empty text items",
+                        validate_desk_lead_output(bad, result.snapshot_id, DECISION, now=NOW))
+
     def test_desk_lead_preserves_dissent_and_cannot_override_hard_gate(self):
         s = sample_snapshot()
         s["risk_context"]["daily_realized_pnl"] = -6.0
