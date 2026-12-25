@@ -118,5 +118,21 @@ class AgentReplayTests(unittest.TestCase):
         self.assertEqual(report["false_blocks"], 1)
 
 
+    def test_unknown_news_abstains_and_is_counted_separately(self):
+        row = snapshot(0)
+        row["news_context"] = {"status": "UNKNOWN", "events": []}
+        report = compare_replay(
+            [row],
+            [{"decision_timestamp": row["decision_timestamp"],
+              "gross_pnl": -1.0, "total_cost": 0.1}],
+            reviewers(),
+        )
+        self.assertEqual(report["abstentions"], 1)
+        self.assertEqual(report["advisory"]["trade_count"], 0)
+        self.assertEqual(report["avoided_losers"], 1)
+        self.assertEqual(report["false_blocks"], 0)
+        self.assertIsNotNone(report["review_latency_ms_mean"])
+
+
 if __name__ == "__main__":
     unittest.main()
