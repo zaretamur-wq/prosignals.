@@ -57,6 +57,7 @@ def compare_replay(
     *,
     starting_capital: float = 100.0,
     hard_gates_pass: bool = True,
+    daily_loss_limit: float = 6.0,
 ) -> dict[str, Any]:
     """Compare scanner baseline with desk-filtered candidates on identical rows.
 
@@ -69,6 +70,9 @@ def compare_replay(
         raise ValueError("starting_capital must be finite and positive")
     if not isinstance(hard_gates_pass, bool):
         raise ValueError("hard_gates_pass must be boolean")
+    if (isinstance(daily_loss_limit, bool) or not isinstance(daily_loss_limit, (int, float))
+            or not math.isfinite(daily_loss_limit) or daily_loss_limit <= 0):
+        raise ValueError("daily_loss_limit must be finite and positive")
     if not isinstance(agents, Mapping) or set(agents) != set(AGENT_ROLES):
         raise ValueError("all advisory roles must be supplied exactly once")
     if any(not callable(agents[role]) for role in AGENT_ROLES):
@@ -86,6 +90,13 @@ def compare_replay(
     latencies: list[float] = []
     abstentions = 0
     previous = None
+    active_day = None
+    baseline_daily_pnl = 0.0
+    advisory_daily_pnl = 0.0
+    baseline_halted = False
+    advisory_halted = False
+    baseline_daily_halt_skips = 0
+    advisory_daily_halt_skips = 0
 
     for index, (snapshot, outcome) in enumerate(zip(decisions, outcomes)):
         if not isinstance(snapshot, Mapping) or not isinstance(outcome, Mapping):
@@ -105,9 +116,21 @@ def compare_replay(
                 or not all(math.isfinite(x) for x in (gross, cost))
                 or cost < 0):
             raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
+        day = stamp.date()
+        if day != active_day:
+            active_day = day
+            baseline_daily_pnl = advisory_daily_pnl = 0.0
+            baseline_halted = advisory_halted = False
         net = float(gross) - float(cost)
-        baseline.append(net)
-        baseline_costs.append(float(cost))
+
+        if baseline_halted:
+            baseline_daily_halt_skips += 1
+        else:
+            baseline.append(net)
+            baseline_costs.append(float(cost))
+            baseline_daily_pnl += net
+            if baseline_daily_pnl <= -float(daily_loss_limit):
+                baseline_halted = True
 
         started = perf_counter()
         result = run_review(snapshot, agents, hard_gates_pass, now=snapshot["decision_timestamp"])
@@ -117,9 +140,14 @@ def compare_replay(
         } and not result.hard_gate_blocked
         if result.status == "ABSTAIN":
             abstentions += 1
-        if accepted:
+        if advisory_halted:
+            advisory_daily_halt_skips += 1
+        elif accepted:
             reviewed.append(net)
             reviewed_costs.append(float(cost))
+            advisory_daily_pnl += net
+            if advisory_daily_pnl <= -float(daily_loss_limit):
+                advisory_halted = True
         elif net < 0:
             avoided_losers += 1
         elif net > 0:
@@ -135,6 +163,9 @@ def compare_replay(
         "missed_winners": missed_winners,
         "false_blocks": false_blocks,
         "abstentions": abstentions,
+        "daily_loss_limit": float(daily_loss_limit),
+        "baseline_daily_halt_skips": baseline_daily_halt_skips,
+        "advisory_daily_halt_skips": advisory_daily_halt_skips,
         "review_latency_ms_mean": sum(latencies) / len(latencies) if latencies else None,
         "review_latency_ms_max": max(latencies) if latencies else None,
         "cost_model": "per-row total_cost subtracted once from gross_pnl",
