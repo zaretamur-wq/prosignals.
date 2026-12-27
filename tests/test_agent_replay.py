@@ -118,6 +118,27 @@ class AgentReplayTests(unittest.TestCase):
         self.assertEqual(report["false_blocks"], 1)
 
 
+    def test_daily_realized_loss_halt_applies_to_baseline_and_advisory(self):
+        rows = [snapshot(0), snapshot(1), snapshot(2)]
+        outcomes = [
+            {"decision_timestamp": rows[0]["decision_timestamp"], "gross_pnl": -4.0, "total_cost": 0.0},
+            {"decision_timestamp": rows[1]["decision_timestamp"], "gross_pnl": -3.0, "total_cost": 0.0},
+            {"decision_timestamp": rows[2]["decision_timestamp"], "gross_pnl": 5.0, "total_cost": 0.0},
+        ]
+        report = compare_replay(rows, outcomes, reviewers(), daily_loss_limit=6.0)
+        self.assertEqual(report["baseline"]["trade_count"], 2)
+        self.assertEqual(report["advisory"]["trade_count"], 2)
+        self.assertEqual(report["baseline_daily_halt_skips"], 1)
+        self.assertEqual(report["advisory_daily_halt_skips"], 1)
+        self.assertEqual(report["baseline"]["net_pnl"], -7.0)
+        self.assertEqual(report["advisory"]["net_pnl"], -7.0)
+
+    def test_invalid_daily_loss_limit_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, "daily_loss_limit must be finite and positive"):
+            compare_replay([snapshot(0)],
+                [{"decision_timestamp": snapshot(0)["decision_timestamp"],
+                  "gross_pnl": 1.0, "total_cost": 0.0}], reviewers(), daily_loss_limit=0)
+
     def test_unknown_news_abstains_and_is_counted_separately(self):
         row = snapshot(0)
         row["news_context"] = {"status": "UNKNOWN", "events": []}
