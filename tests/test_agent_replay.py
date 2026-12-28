@@ -133,6 +133,27 @@ class AgentReplayTests(unittest.TestCase):
         self.assertEqual(report["baseline"]["net_pnl"], -7.0)
         self.assertEqual(report["advisory"]["net_pnl"], -7.0)
 
+    def test_daily_loss_halt_resets_at_utc_midnight_across_offsets(self):
+        first = snapshot(0)
+        first["decision_timestamp"] = "2026-11-28T23:30:00Z"
+        first["market_data_timestamp"] = first["decision_timestamp"]
+        first["candidate"]["timestamp"] = first["decision_timestamp"]
+        first["news_context"]["source_timestamp"] = first["decision_timestamp"]
+        second = snapshot(1)
+        second["decision_timestamp"] = "2026-11-28T19:30:00-05:00"
+        second["market_data_timestamp"] = second["decision_timestamp"]
+        second["candidate"]["timestamp"] = second["decision_timestamp"]
+        second["news_context"]["source_timestamp"] = second["decision_timestamp"]
+        outcomes = [
+            {"decision_timestamp": first["decision_timestamp"], "gross_pnl": -7.0, "total_cost": 0.0},
+            {"decision_timestamp": second["decision_timestamp"], "gross_pnl": 2.0, "total_cost": 0.0},
+        ]
+        report = compare_replay([first, second], outcomes, reviewers(), daily_loss_limit=6.0)
+        self.assertEqual(report["baseline"]["trade_count"], 2)
+        self.assertEqual(report["advisory"]["trade_count"], 2)
+        self.assertEqual(report["baseline_daily_halt_skips"], 0)
+        self.assertEqual(report["advisory_daily_halt_skips"], 0)
+
     def test_invalid_daily_loss_limit_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "daily_loss_limit must be finite and positive"):
             compare_replay([snapshot(0)],
