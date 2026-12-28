@@ -6,7 +6,7 @@ research-only and does not place or prepare orders.
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import math
 from time import perf_counter
 from typing import Any, Callable, Iterable, Mapping
@@ -116,7 +116,9 @@ def compare_replay(
                 or not all(math.isfinite(x) for x in (gross, cost))
                 or cost < 0):
             raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
-        day = stamp.date()
+        # Daily loss accounting uses UTC consistently, even when input rows carry
+        # different local offsets (for example across broker/DST exports).
+        day = stamp.astimezone(timezone.utc).date()
         if day != active_day:
             active_day = day
             baseline_daily_pnl = advisory_daily_pnl = 0.0
