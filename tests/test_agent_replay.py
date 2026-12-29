@@ -176,5 +176,22 @@ class AgentReplayTests(unittest.TestCase):
         self.assertIsNotNone(report["review_latency_ms_mean"])
 
 
+    def test_daily_loss_halt_uses_net_pnl_after_costs(self):
+        rows = [snapshot(0), snapshot(1)]
+        outcomes = [
+            {"decision_timestamp": rows[0]["decision_timestamp"],
+             "gross_pnl": -5.8, "total_cost": 0.3},
+            {"decision_timestamp": rows[1]["decision_timestamp"],
+             "gross_pnl": 4.0, "total_cost": 0.1},
+        ]
+        report = compare_replay(rows, outcomes, reviewers(), daily_loss_limit=6.0)
+        self.assertAlmostEqual(report["baseline"]["net_pnl"], -6.1)
+        self.assertEqual(report["baseline"]["trade_count"], 1)
+        self.assertEqual(report["baseline_daily_halt_skips"], 1)
+        self.assertEqual(report["advisory"]["trade_count"], 1)
+        self.assertEqual(report["advisory_daily_halt_skips"], 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
