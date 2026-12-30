@@ -7,6 +7,7 @@ research-only and does not place or prepare orders.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import math
 from time import perf_counter
 from typing import Any, Callable, Iterable, Mapping
@@ -58,6 +59,7 @@ def compare_replay(
     starting_capital: float = 100.0,
     hard_gates_pass: bool = True,
     daily_loss_limit: float = 6.0,
+    daily_loss_timezone: str = "UTC",
 ) -> dict[str, Any]:
     """Compare scanner baseline with desk-filtered candidates on identical rows.
 
@@ -77,6 +79,12 @@ def compare_replay(
         raise ValueError("all advisory roles must be supplied exactly once")
     if any(not callable(agents[role]) for role in AGENT_ROLES):
         raise ValueError("every advisory role must be callable")
+    if not isinstance(daily_loss_timezone, str) or not daily_loss_timezone.strip():
+        raise ValueError("daily_loss_timezone must be a valid IANA timezone")
+    try:
+        loss_timezone = ZoneInfo(daily_loss_timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError("daily_loss_timezone must be a valid IANA timezone") from None
     decisions = list(snapshots)
     outcomes = list(outcome_ledger)
     if len(decisions) != len(outcomes):
@@ -116,9 +124,9 @@ def compare_replay(
                 or not all(math.isfinite(x) for x in (gross, cost))
                 or cost < 0):
             raise ValueError(f"outcome row {index} has invalid gross_pnl/total_cost")
-        # Daily loss accounting uses UTC consistently, even when input rows carry
-        # different local offsets (for example across broker/DST exports).
-        day = stamp.astimezone(timezone.utc).date()
+        # Daily loss accounting uses an explicit IANA trading-day timezone.
+        # UTC remains the default; callers can select the broker's calendar zone.
+        day = stamp.astimezone(loss_timezone).date()
         if day != active_day:
             active_day = day
             baseline_daily_pnl = advisory_daily_pnl = 0.0
@@ -166,6 +174,7 @@ def compare_replay(
         "false_blocks": false_blocks,
         "abstentions": abstentions,
         "daily_loss_limit": float(daily_loss_limit),
+        "daily_loss_timezone": daily_loss_timezone,
         "baseline_daily_halt_skips": baseline_daily_halt_skips,
         "advisory_daily_halt_skips": advisory_daily_halt_skips,
         "review_latency_ms_mean": sum(latencies) / len(latencies) if latencies else None,
