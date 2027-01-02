@@ -220,6 +220,28 @@ class AgentReplayTests(unittest.TestCase):
         self.assertEqual(report["advisory_daily_halt_skips"], 1)
 
 
+    def test_future_decision_timestamp_is_rejected_against_independent_replay_clock(self):
+        row = snapshot(0)
+        with self.assertRaisesRegex(ValueError, "after replay validation clock"):
+            compare_replay(
+                [row],
+                [{"decision_timestamp": row["decision_timestamp"],
+                  "gross_pnl": 1.0, "total_cost": 0.1}],
+                reviewers(),
+                replay_now="2026-11-28T11:59:59Z",
+            )
+
+    def test_historical_candidate_passes_independent_replay_clock(self):
+        row = snapshot(0)
+        report = compare_replay(
+            [row],
+            [{"decision_timestamp": row["decision_timestamp"],
+              "gross_pnl": 1.0, "total_cost": 0.1}],
+            reviewers(),
+            replay_now="2026-11-28T12:01:00Z",
+        )
+        self.assertEqual(report["baseline"]["trade_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
