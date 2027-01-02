@@ -60,6 +60,7 @@ def compare_replay(
     hard_gates_pass: bool = True,
     daily_loss_limit: float = 6.0,
     daily_loss_timezone: str = "UTC",
+    replay_now: str | None = None,
 ) -> dict[str, Any]:
     """Compare scanner baseline with desk-filtered candidates on identical rows.
 
@@ -85,6 +86,10 @@ def compare_replay(
         loss_timezone = ZoneInfo(daily_loss_timezone)
     except (ZoneInfoNotFoundError, ValueError):
         raise ValueError("daily_loss_timezone must be a valid IANA timezone") from None
+    # Keep the validation clock independent from each candidate's decision time.
+    # A caller replaying historical data may provide a fixed, timezone-aware cutoff.
+    replay_cutoff = _timestamp(replay_now) if replay_now is not None else datetime.now(timezone.utc)
+    replay_cutoff_iso = replay_cutoff.isoformat().replace("+00:00", "Z")
     decisions = list(snapshots)
     outcomes = list(outcome_ledger)
     if len(decisions) != len(outcomes):
@@ -112,6 +117,8 @@ def compare_replay(
         stamp = _timestamp(snapshot.get("decision_timestamp"))
         if previous is not None and stamp <= previous:
             raise ValueError("snapshots must be strictly chronological")
+        if stamp > replay_cutoff:
+            raise ValueError(f"snapshot row {index} decision timestamp is after replay validation clock")
         previous = stamp
         outcome_stamp = _timestamp(outcome.get("decision_timestamp"))
         if outcome_stamp != stamp:
@@ -143,7 +150,7 @@ def compare_replay(
                 baseline_halted = True
 
         started = perf_counter()
-        result = run_review(snapshot, agents, hard_gates_pass, now=snapshot["decision_timestamp"])
+        result = run_review(snapshot, agents, hard_gates_pass, now=replay_cutoff_iso)
         latencies.append((perf_counter() - started) * 1000)
         accepted = result.status == "COMPLETE" and result.verdict in {
             "BUY_CANDIDATE", "SELL_CANDIDATE"
